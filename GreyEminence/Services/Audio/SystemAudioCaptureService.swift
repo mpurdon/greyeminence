@@ -8,8 +8,8 @@ import os
 /// 1. Create CATapDescription for all system audio output
 /// 2. Create an AudioHardwareTap from the description (with a known UUID)
 /// 3. Read the tap's native format via kAudioTapPropertyFormat
-/// 4. Get the default output device UID
-/// 5. Create an aggregate device linking the tap (via UUID) and output device
+/// 4. Pick the device that clocks the aggregate (the built-in output; see `clockDevice`)
+/// 5. Create an aggregate device linking the tap (via UUID) and that device
 /// 6. Set up an IOProc callback on the aggregate device to receive audio buffers
 ///
 /// Requires NSAudioCaptureUsageDescription in Info.plist.
@@ -86,15 +86,25 @@ actor SystemAudioCaptureService {
             category: .audio
         )
 
-        // Step 4: Get default output device UID
-        let outputDeviceUID = try getDefaultOutputDeviceUID()
+        // Step 4: Pick the device that clocks the aggregate
+        let clock = try clockDevice()
 
         // Step 5: Create aggregate device with tap baked in
         let aggDeviceID = try createAggregateDevice(
             tapUUID: tapUUID,
-            outputDeviceUID: outputDeviceUID
+            clockDeviceUID: clock.uid
         )
         self.aggregateDeviceID = aggDeviceID
+
+        // Buffers are labelled with the tap's rate but arrive at the
+        // aggregate's, so a difference here means the far side is recorded
+        // at the wrong speed — with no other symptom.
+        let clockRate = AudioDeviceInfo.nominalSampleRate(of: aggDeviceID) ?? 0
+        LogManager.send(
+            "System audio clock: \(clock.name) at \(Int(clockRate))Hz",
+            category: .audio,
+            level: clockRate == tapFormat.sampleRate ? .info : .warning
+        )
 
         // Step 6: Set up the async stream
         let stream = AsyncStream<TaggedAudioBuffer> { continuation in
@@ -214,6 +224,27 @@ actor SystemAudioCaptureService {
         }
     }
 
+    /// The device whose clock drives the aggregate. The tap hears every
+    /// process whatever the output device, so this only sets the pace — but
+    /// the IOProc labels each buffer with the tap's rate, so the pace must
+    /// match it and must not move mid-recording. The built-in speakers hold
+    /// still. Bluetooth headphones don't: a Bose QC ran its output at
+    /// 44.1 kHz, then 16 kHz the moment any app opened its microphone, and
+    /// the aggregate followed — so a recording started with them as the
+    /// default output captured the far side up to 3× too fast and none of it
+    /// transcribed (observed 2026-11-30). Joining without them and connecting
+    /// later only worked because the speakers were the default at start.
+    private func clockDevice() throws -> (uid: String, name: String) {
+        if let speakers = AudioDeviceInfo.allDevices().first(where: {
+            AudioDeviceInfo.transportType(of: $0) == kAudioDeviceTransportTypeBuiltIn
+                && AudioDeviceInfo.hasOutputStreams($0)
+        }), let uid = AudioDeviceInfo.uid(of: speakers) {
+            return (uid, AudioDeviceInfo.name(of: speakers) ?? uid)
+        }
+        let uid = try getDefaultOutputDeviceUID()
+        return (uid, uid)
+    }
+
     private func getDefaultOutputDeviceUID() throws -> String {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
@@ -247,17 +278,17 @@ actor SystemAudioCaptureService {
 
     private func createAggregateDevice(
         tapUUID: UUID,
-        outputDeviceUID: String
+        clockDeviceUID: String
     ) throws -> AudioObjectID {
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey as String: "GreyEminence Capture",
             kAudioAggregateDeviceUIDKey as String: "com.greyeminence.aggregate.\(UUID().uuidString)",
-            kAudioAggregateDeviceMainSubDeviceKey as String: outputDeviceUID,
+            kAudioAggregateDeviceMainSubDeviceKey as String: clockDeviceUID,
             kAudioAggregateDeviceIsPrivateKey as String: true,
             kAudioAggregateDeviceIsStackedKey as String: false,
             kAudioAggregateDeviceTapAutoStartKey as String: true,
             kAudioAggregateDeviceSubDeviceListKey as String: [
-                [kAudioSubDeviceUIDKey as String: outputDeviceUID],
+                [kAudioSubDeviceUIDKey as String: clockDeviceUID],
             ],
             kAudioAggregateDeviceTapListKey as String: [
                 [
