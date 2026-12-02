@@ -5,8 +5,11 @@ import XCTest
 @MainActor
 final class SplitTitlebarBackgroundSuppressorTests: XCTestCase {
     private func makeBackground() throws -> NSView {
-        let cls = try XCTUnwrap(NSClassFromString("NSTitlebarBackgroundView") as? NSView.Type,
-                                "NSTitlebarBackgroundView is macOS 26+")
+        // Only macOS 26+ has the view (CI runs macOS 15, where the suppressor
+        // has nothing to do), so there it can't be tested.
+        guard let cls = NSClassFromString("NSTitlebarBackgroundView") as? NSView.Type else {
+            throw XCTSkip("NSTitlebarBackgroundView exists on macOS 26 and later")
+        }
         return cls.init(frame: NSRect(x: 0, y: 0, width: 100, height: 52))
     }
 

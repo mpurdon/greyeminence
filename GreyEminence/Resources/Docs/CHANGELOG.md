@@ -4,14 +4,14 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
-## 0.57.8 — 2026-12-02
+## 0.57.9 — 2026-12-02
 
 **Release build fixes**
-- The 0.57.6 and 0.57.7 release builds failed on CI's older toolchain
-  (Xcode 16.4) — a private property in the meeting header, and a buffer
-  handed between threads in the microphone recorder — so neither shipped.
-  Nothing user-facing changes; this is the first build of everything since
-  0.55.1 to go out.
+- The 0.57.6 to 0.57.8 release builds failed on CI's older toolchain
+  (Xcode 16.4, macOS 15) — a private property in the meeting header, a
+  buffer handed between threads in the microphone recorder, and a test that
+  assumed a macOS 26 view — so none of them shipped. Nothing user-facing
+  changes; this is the first build of everything since 0.55.1 to go out.
 
 ## 0.57.6 — 2026-12-02
 
