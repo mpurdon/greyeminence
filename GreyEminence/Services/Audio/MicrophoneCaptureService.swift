@@ -625,7 +625,11 @@ final class MicChunkAccumulator: @unchecked Sendable {
         let format = self.format, frames = chunkFrames, spare = self.spare
         Self.spareQueue.async {
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
-            spare.withLock { $0.buffer = buffer }
+            // Unchecked: the buffer isn't Sendable, but it's built here and
+            // handed over once, and only the audio queue takes it back out.
+            // (The macOS 15 SDK CI builds with declares `withLock`'s closure
+            // @Sendable; the macOS 26 one doesn't.)
+            spare.withLockUnchecked { $0.buffer = buffer }
         }
     }
 
