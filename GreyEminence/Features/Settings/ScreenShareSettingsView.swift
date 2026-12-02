@@ -7,6 +7,7 @@ struct ScreenShareSettingsView: View {
     @AppStorage(ScreenShareSettings.autoDetectKey) private var autoDetect = true
     @AppStorage(ScreenShareSettings.intervalSecondsKey) private var intervalSeconds = ScreenShareSettings.defaultIntervalSeconds
     @AppStorage(ScreenShareSettings.analysisEnabledKey) private var analysisEnabled = true
+    @AppStorage(ScreenShareSettings.importVideoFramesKey) private var importVideoFrames = false
     @AppStorage(ScreenShareSettings.maxAnalyzedFramesKey) private var maxAnalyzedFrames = ScreenShareSettings.defaultMaxAnalyzedFrames
     private var navigation = SettingsNavigation.shared
 
@@ -21,6 +22,7 @@ struct ScreenShareSettingsView: View {
         Form {
             captureSection
             analysisSection
+            importSection
             storageSection
             permissionSection
         }
@@ -122,6 +124,29 @@ struct ScreenShareSettingsView: View {
         let name = model.isEmpty || model == AIModelCatalog.mainModel ? "the meeting-analysis model" : "Haiku 4.5"
         let account = AIAccountSettings.resolved(for: .frameAnalysis)
         return account.isMaster ? name : "\(name) via \(account.profile)"
+    }
+
+    // MARK: - Imported video
+
+    private var importSection: some View {
+        Section {
+            Toggle(isOn: $importVideoFrames) {
+                VStack(alignment: .leading) {
+                    Text("Keep screenshots when importing a video")
+                    Text("File \u{2192} Import Recording\u{2026} always transcribes a video\u{2019}s audio. With this on it also samples the picture and keeps the frames that changed as screenshots, with on-device text recognition. It samples at the screenshot interval and change threshold above, and works whether or not capture during recordings is on.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("Frames aren\u{2019}t sent to Claude on import. Use Analyze in the meeting\u{2019}s Screen Share tab to describe them; it is capped by the maximum above.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } header: {
+            Label("Imported Video", systemImage: "film")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .textCase(nil)
+        }
     }
 
     // MARK: - Storage & Privacy

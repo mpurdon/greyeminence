@@ -39,6 +39,46 @@
 	<key>SUEnableInstallerLauncherService</key>
 	<true/>
 	<!--
+	  A meeting exported for another Grey Eminence user (MeetingArchive).
+	  Opening one lands in AppLifecycleCoordinator.application(_:open:).
+	-->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.greyeminence.meeting</string>
+			<key>UTTypeDescription</key>
+			<string>Grey Eminence Meeting</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>greymeeting</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Grey Eminence Meeting</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.greyeminence.meeting</string>
+			</array>
+		</dict>
+	</array>
+	<!--
 	  No CFBundleURLTypes: the Microsoft Graph OAuth redirect
 	  (msauth.com.greyeminence.app://) is captured in-process by
 	  ASWebAuthenticationSession via its callbackURLScheme. Statically

@@ -254,7 +254,7 @@ final class RefinementReportTests: XCTestCase {
         let report = RefinementReport(content: content, generatedAt: .now, modelIdentifier: "m", promptVersion: "v", transcriptFingerprint: "f")
         let markdown = RefinementReportMarkdown.full(report, title: "Upload limits", date: Date(timeIntervalSince1970: 1_790_000_000))
         for heading in ["## 1. Intent", "## 2. Acceptance criteria that emerged", "## 3. Decisions made during refinement",
-                        "## 4. Rejected approaches", "## 5. Constraints discovered",
+                        "## 4. Rejected approaches", "## 5. Constraints and assumptions",
                         "## 6. Implementer- and reviewer-relevant information", "## 7. Open questions",
                         "## 8. Effective session spec", "### Acceptance Criteria", "### Open Questions"] {
             XCTAssertTrue(markdown.contains(heading), "missing \(heading)")

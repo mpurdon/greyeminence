@@ -28,6 +28,16 @@ final class AppLifecycleCoordinator: NSObject, NSApplicationDelegate {
     /// the released one must not run on the same data at once.
     func applicationWillFinishLaunching(_ notification: Notification) {
         InstanceGuard.check()
+        SplitTitlebarBackgroundSuppressor.install()
+    }
+
+    // MARK: - Opening files
+
+    /// A `.greymeeting` file double-clicked in Finder or dropped on the Dock
+    /// icon. Handled here rather than by SwiftUI, which would open a second
+    /// main window for it; the root view presents the import sheet.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MeetingTransferCenter.shared.requestImport(urls)
     }
 
     // MARK: - Termination

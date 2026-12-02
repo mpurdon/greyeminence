@@ -13,9 +13,13 @@ struct MeetingListView: View {
     private static let monthsVisible = 3
 
     private var cutoffDate: Date {
-        let cal = Calendar.current
-        let startOfCurrentMonth = cal.dateInterval(of: .month, for: .now)?.start ?? .now
-        return cal.date(byAdding: .month, value: -(Self.monthsVisible - 1), to: startOfCurrentMonth) ?? .distantPast
+        Self.archiveCutoff(now: .now)
+    }
+
+    /// Meetings before this live in the Archive rather than the list.
+    static func archiveCutoff(now: Date, calendar cal: Calendar = .current) -> Date {
+        let startOfCurrentMonth = cal.dateInterval(of: .month, for: now)?.start ?? now
+        return cal.date(byAdding: .month, value: -(monthsVisible - 1), to: startOfCurrentMonth) ?? .distantPast
     }
 
     /// Pinned meetings stay in the list however old they are — that is what
@@ -115,6 +119,7 @@ struct MeetingListView: View {
                             .contextMenu {
                                 MeetingPinButton(meeting: meeting)
                                 MeetingRefinementButton(meeting: meeting)
+                                MeetingExportButton(meeting: meeting)
                                 Divider()
                                 Button(role: .destructive) {
                                     deleteMeeting(meeting)
@@ -166,6 +171,20 @@ struct MeetingListView: View {
                     description: Text("Start a recording to create your first meeting")
                 )
             }
+        }
+    }
+}
+
+/// Opens the export sheet at the root view: a context menu can't own a sheet.
+struct MeetingExportButton: View {
+    let meeting: Meeting
+
+    var body: some View {
+        Button {
+            MeetingTransferCenter.shared.requestExport(meeting)
+            FeatureDiscovery.shared.markSeen("meeting-sharing")
+        } label: {
+            Label("Export Meeting\u{2026}", systemImage: "square.and.arrow.up")
         }
     }
 }

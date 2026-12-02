@@ -16,6 +16,7 @@ struct MeetingHeaderBar: View {
     /// on-demand index pass completes.
     @State private var indexedRecordCount: Int?
     @State private var isIndexingForSearch = false
+    private var importedMeetings = ImportedMeetings.shared
 
     private enum ExportState: Equatable {
         case idle, success, error(String)
@@ -113,6 +114,12 @@ struct MeetingHeaderBar: View {
                         }
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+                    } else if let imported = importedMeetings.entry(for: meeting.id) {
+                        // Not re-transcribable: see ReProcessingQueue.enqueue.
+                        StatusPill(label: "Imported", tint: .purple)
+                            .help(importedHelp(imported))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else if meeting.transcriptionModel?.hasPrefix("whisperkit-large-v3") == true {
                         StatusPill(label: "large-v3", tint: .green)
                             .lineLimit(1)
@@ -186,6 +193,13 @@ struct MeetingHeaderBar: View {
         .task(id: meeting.id) {
             refreshIndexedRecordCount()
         }
+    }
+
+    private func importedHelp(_ entry: ImportedMeetingIndex.Entry) -> String {
+        var text = "Imported from a meeting file"
+        if let sender = entry.exportedBy { text += " shared by \(sender)" }
+        if let date = entry.importedAt { text += " on \(date.formatted(date: .abbreviated, time: .omitted))" }
+        return text + ". Lines the sender spoke carry their name."
     }
 
     private var shouldShowIndexButton: Bool {

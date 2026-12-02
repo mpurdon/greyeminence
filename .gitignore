@@ -12,3 +12,6 @@ Packages/
 
 # Claude
 .claude/
+
+# Share-detection diagnostics (scripts/ax-dump.swift)
+diagnostics/

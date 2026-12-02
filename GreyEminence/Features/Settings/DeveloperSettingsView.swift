@@ -3,6 +3,7 @@ import SwiftData
 
 struct DeveloperSettingsView: View {
     @AppStorage("developerToolsEnabled") private var developerToolsEnabled = false
+    @AppStorage(ScreenShareSettings.diagnosticsKey) private var shareDiagnostics = false
     @State private var showPromptEditor = false
     @Environment(\.modelContext) private var modelContext
     @State private var debugInfo: DebugInfo?
@@ -22,6 +23,18 @@ struct DeveloperSettingsView: View {
             }
 
             if developerToolsEnabled {
+                Section {
+                    Toggle("Share detection diagnostics", isOn: $shareDiagnostics)
+                    Text("While recording with screen-share capture on, every 30 seconds saves a screenshot, its text and its title and size for each Teams, Zoom or Discord window — the meeting window included — to share-diagnostics in the recording's folder. For working out how to spot a share that isn't popped out. Stays on this Mac; nothing is analysed or uploaded. Takes effect from the next recording.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Label("Screen Share", systemImage: "rectangle.on.rectangle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .textCase(nil)
+                }
+
                 Section {
                     Button {
                         showPromptEditor = true

@@ -184,6 +184,9 @@ struct ContentView: View {
         .sheet(isPresented: $showProfileSetup) {
             MyProfileSetupSheet()
         }
+        // Meeting export and import — requested from context menus, the File
+        // menu and Finder, presented here.
+        .modifier(MeetingTransferSheets { showImportedMeeting($0) })
         // "What's New" — post-update or on demand from the Help menu. Dismissal
         // (any path — Got it, Escape, Try it) records the current version via
         // onDismiss so the post-update sheet never re-nags.
@@ -533,6 +536,18 @@ struct ContentView: View {
             .overlay {
                 Divider()
             }
+    }
+
+    /// Select a meeting that just arrived by import, in whichever list holds
+    /// it: an import keeps its original date, so it may already be archived.
+    private func showImportedMeeting(_ meeting: Meeting) {
+        selectedMeeting = meeting
+        if meeting.isInterviewMeeting {
+            selectedDestination = .interviews
+        } else {
+            let archived = meeting.isArchived(before: MeetingListView.archiveCutoff(now: .now))
+            selectedDestination = archived ? .archive : .meetings
+        }
     }
 
     /// From Refinements to the meeting itself, optionally landing on a

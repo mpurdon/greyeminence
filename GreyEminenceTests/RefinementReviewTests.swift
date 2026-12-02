@@ -176,10 +176,10 @@ final class RefinementReviewTests: XCTestCase {
 
     func testBucketsFileAndReadBack() {
         var review = RefinementItemReview()
-        XCTAssertEqual(RefinementBucket(review), .unsorted)
-        for bucket in RefinementBucket.allCases {
+        XCTAssertEqual(RefinementBucket(review, in: .criteria), .unsorted)
+        for bucket in RefinementBucket.choices(for: .criteria) {
             bucket.apply(to: &review)
-            XCTAssertEqual(RefinementBucket(review), bucket, bucket.label)
+            XCTAssertEqual(RefinementBucket(review, in: .criteria), bucket, bucket.label)
         }
         RefinementBucket.must.apply(to: &review)
         XCTAssertEqual(review.priority, .must)

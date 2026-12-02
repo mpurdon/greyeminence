@@ -24,6 +24,24 @@ enum FeatureHighlightCatalog {
     /// set its `version` to that release's MARKETING_VERSION.
     static let all: [FeatureHighlight] = [
         FeatureHighlight(
+            id: "import-recording",
+            version: "0.57.0",
+            title: "Import a recording as a meeting",
+            summary: "File \u{2192} Import Recording\u{2026} turns a Teams recording, a voice memo or any audio or video file into a meeting: transcribed on this Mac, speakers separated, then summarised with action items, and searchable in Ask. For a video you can also keep screenshots of the picture; that is off by default and lives in Settings \u{2192} Screen Share.",
+            systemImage: "waveform.badge.plus",
+            tint: .blue,
+            destination: .meetings
+        ),
+        FeatureHighlight(
+            id: "meeting-sharing",
+            version: "0.56.0",
+            title: "Share a meeting with another Grey Eminence user",
+            summary: "Right-click a meeting and choose Export Meeting\u{2026} to save it as one file: the transcript, participants and screen-share recaps, plus the screenshots and audio if you want them. Whoever opens it in Grey Eminence gets a meeting of their own, searchable in Ask, and analysed with their settings so the summary and action items are theirs. Your lines go out under your name, and theirs come in as \u{201C}Me\u{201D}. Bring one in with File \u{2192} Import Meeting\u{2026} or a double-click.",
+            systemImage: "square.and.arrow.up.on.square",
+            tint: .purple,
+            destination: .meetings
+        ),
+        FeatureHighlight(
             id: "dark-mode",
             version: "0.54.0",
             title: "Dark mode",
@@ -45,7 +63,7 @@ enum FeatureHighlightCatalog {
             id: "rationale-review",
             version: "0.53.0",
             title: "Work the rationale, then write the spec",
-            summary: "Refinement reports are now something you review, not just read. Drag acceptance criteria and constraints into Must, Should, Could, Won\u{2019}t or Ignore; reword any item, add notes, answer open questions, add what the meeting missed. When it says what was decided, Accept Rationale writes the spec from your review \u{2014} then verify it. Statuses follow along: New, In Progress, Accepted, Verified.",
+            summary: "Refinement reports are now something you review, not just read. Drag acceptance criteria into Must, Should, Could, Won\u{2019}t or Ignore, and constraints into Confirmed, To verify or Doesn\u{2019}t apply; reword any item, add notes, answer open questions, add what the meeting missed. When it says what was decided, Accept Rationale writes the spec from your review \u{2014} then verify it. Statuses follow along: New, In Progress, Accepted, Verified.",
             systemImage: "checklist",
             tint: .teal,
             destination: .refinements

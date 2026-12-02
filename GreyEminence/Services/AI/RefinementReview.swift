@@ -1,7 +1,11 @@
 import Foundation
 
-/// How much an acceptance criterion or constraint matters — MoSCoW, the
-/// scale refinement meetings already talk in.
+/// How much an acceptance criterion matters — MoSCoW, the scale refinement
+/// meetings already talk in. Constraints aren't sorted this way: they bound
+/// the solution rather than ask to be delivered, so what you decide about
+/// one is whether it's real (`RefinementConstraintStatus`). Reviews saved
+/// before that gave constraints a priority; `RefinementReview` converts
+/// them as it loads.
 enum RefinementPriority: String, Codable, Sendable, CaseIterable, Identifiable {
     case must, should, could, wont
 
@@ -22,6 +26,33 @@ enum RefinementPriority: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
+/// How sure you are of a constraint. The meeting says things like "we can't
+/// touch Milo's schema" or "the freeze is the 16th"; some are checked facts
+/// and some are what somebody believed in the moment. A constraint nobody
+/// has looked at has no status, and one that doesn't hold is left out of the
+/// spec like any other item (`RefinementItemReview.isLeftOut`).
+enum RefinementConstraintStatus: String, Codable, Sendable, CaseIterable, Identifiable {
+    /// Checked, and true: the design has to respect it.
+    case confirmed
+    /// Said in the meeting but not checked: an assumption, and something
+    /// to ask about.
+    case toVerify
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .confirmed: "Confirmed"
+        case .toVerify: "To verify"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = RefinementConstraintStatus(rawValue: raw) ?? .toVerify
+    }
+}
+
 /// A rationale section you can add your own items to.
 enum RefinementReviewSection: String, Codable, Sendable, CaseIterable {
     case criteria, decisions, rejected, constraints, notes, questions
@@ -38,13 +69,18 @@ enum RefinementReviewSection: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Priority applies to what the feature must satisfy.
+    /// Whether items are sorted onto a board: criteria by priority,
+    /// constraints by how sure you are.
     var hasPriority: Bool { self == .criteria || self == .constraints }
 }
 
 /// Your review of one rationale item.
 struct RefinementItemReview: Codable, Sendable, Equatable {
+    /// Acceptance criteria only.
     var priority: RefinementPriority?
+    /// Constraints only. Optional, like everything added to a stored review:
+    /// a non-optional field would fail to decode every older file.
+    var constraintStatus: RefinementConstraintStatus?
     /// Left out of the spec. The item stays visible, dimmed, so the choice
     /// can be undone.
     var isLeftOut = false
@@ -55,6 +91,25 @@ struct RefinementItemReview: Codable, Sendable, Equatable {
     var resolution: String?
 
     var isEmpty: Bool { self == RefinementItemReview() }
+
+    /// A constraint sorted on the old priority scale, as the new one:
+    /// Must and Should had been judged to matter, so Confirmed; Could was
+    /// doubtful, so To verify; Won't was decided against, so it doesn't
+    /// apply and is left out.
+    /// Whether it has been placed on its section's board.
+    func isSorted(in section: RefinementReviewSection) -> Bool {
+        section == .constraints ? constraintStatus != nil : priority != nil
+    }
+
+    mutating func migrateLegacyConstraintPriority() {
+        guard let legacy = priority else { return }
+        priority = nil
+        switch legacy {
+        case .must, .should: constraintStatus = constraintStatus ?? .confirmed
+        case .could: constraintStatus = constraintStatus ?? .toVerify
+        case .wont: isLeftOut = true
+        }
+    }
 }
 
 /// An item you added to a section yourself.
@@ -84,6 +139,38 @@ struct RefinementReview: Codable, Sendable, Equatable {
     /// The rationale changed after the spec was generated.
     var specIsStale = false
 
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case items, added, intent, acceptedAt, spec, specGeneratedAt, specModelIdentifier, specVerifiedAt, specIsStale
+    }
+
+    /// Tolerant of any key being absent, and the one place a review saved
+    /// before constraints had their own scale is converted: afterwards
+    /// nothing else needs to know constraints were ever sorted by priority.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = try c.decodeIfPresent([String: RefinementItemReview].self, forKey: .items) ?? [:]
+        added = try c.decodeIfPresent([RefinementAddedItem].self, forKey: .added) ?? []
+        intent = try c.decodeIfPresent(String.self, forKey: .intent)
+        acceptedAt = try c.decodeIfPresent(Date.self, forKey: .acceptedAt)
+        spec = try c.decodeIfPresent(RefinementReportContent.Spec.self, forKey: .spec)
+        specGeneratedAt = try c.decodeIfPresent(Date.self, forKey: .specGeneratedAt)
+        specModelIdentifier = try c.decodeIfPresent(String.self, forKey: .specModelIdentifier)
+        specVerifiedAt = try c.decodeIfPresent(Date.self, forKey: .specVerifiedAt)
+        specIsStale = try c.decodeIfPresent(Bool.self, forKey: .specIsStale) ?? false
+        migrateLegacyConstraintPriorities()
+    }
+
+    mutating func migrateLegacyConstraintPriorities() {
+        for key in items.keys where key.hasPrefix("constraint:") {
+            items[key]?.migrateLegacyConstraintPriority()
+        }
+        for index in added.indices where added[index].section == .constraints {
+            added[index].review.migrateLegacyConstraintPriority()
+        }
+    }
+
     func item(_ ref: RefinementItemRef) -> RefinementItemReview {
         items[ref.key] ?? RefinementItemReview()
     }
@@ -96,8 +183,12 @@ struct RefinementReview: Codable, Sendable, Equatable {
     // MARK: - Progress
 
     struct Progress: Equatable {
+        /// Items sorted onto a board, and items still waiting there —
+        /// criteria by priority, constraints by how sure you are.
         var prioritized = 0
         var needingPriority = 0
+        /// Constraints that are assumptions so far: worth asking about.
+        var toVerify = 0
         var openQuestions = 0
         var notes = 0
         var leftOut = 0
@@ -105,22 +196,23 @@ struct RefinementReview: Codable, Sendable, Equatable {
 
     func progress(of content: RefinementReportContent) -> Progress {
         var progress = Progress()
-        func count(_ review: RefinementItemReview, prioritizable: Bool, question: Bool) {
+        func count(_ review: RefinementItemReview, section: RefinementReviewSection) {
             if review.note?.nonEmpty != nil { progress.notes += 1 }
             if review.isLeftOut { progress.leftOut += 1; return }
-            if prioritizable {
-                if review.priority == nil { progress.needingPriority += 1 } else { progress.prioritized += 1 }
+            if section.hasPriority {
+                if review.isSorted(in: section) { progress.prioritized += 1 } else { progress.needingPriority += 1 }
             }
-            if question, review.resolution?.nonEmpty == nil { progress.openQuestions += 1 }
+            if section == .constraints, review.constraintStatus == .toVerify { progress.toVerify += 1 }
+            if section == .questions, review.resolution?.nonEmpty == nil { progress.openQuestions += 1 }
         }
-        for i in content.acceptanceCriteria.indices { count(item(.criterion(i)), prioritizable: true, question: false) }
-        for i in content.constraints.indices { count(item(.constraint(i)), prioritizable: true, question: false) }
-        for i in content.decisions.indices { count(item(.decision(i)), prioritizable: false, question: false) }
-        for i in content.rejectedApproaches.indices { count(item(.rejected(i)), prioritizable: false, question: false) }
-        for i in content.reviewerNotes.indices { count(item(.note(i)), prioritizable: false, question: false) }
-        for i in content.openQuestions.indices { count(item(.question(i)), prioritizable: false, question: true) }
+        for i in content.acceptanceCriteria.indices { count(item(.criterion(i)), section: .criteria) }
+        for i in content.constraints.indices { count(item(.constraint(i)), section: .constraints) }
+        for i in content.decisions.indices { count(item(.decision(i)), section: .decisions) }
+        for i in content.rejectedApproaches.indices { count(item(.rejected(i)), section: .rejected) }
+        for i in content.reviewerNotes.indices { count(item(.note(i)), section: .notes) }
+        for i in content.openQuestions.indices { count(item(.question(i)), section: .questions) }
         for added in added {
-            count(added.review, prioritizable: added.section.hasPriority, question: added.section == .questions)
+            count(added.review, section: added.section)
         }
         return progress
     }

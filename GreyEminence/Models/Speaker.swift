@@ -34,6 +34,14 @@ enum Speaker: Codable, Hashable, Sendable {
                 && Int(name.dropFirst(Self.unidentifiedLabel.count + 1)) != nil)
     }
 
+    /// True for a name that doesn't identify anyone: empty, or a
+    /// diarization label. Such names must never link two people across
+    /// meetings or libraries.
+    static func isPlaceholderName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || Speaker.other(trimmed).isUnidentified
+    }
+
     var displayName: String {
         switch self {
         case .me: "Me"

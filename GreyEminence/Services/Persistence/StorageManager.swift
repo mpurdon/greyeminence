@@ -200,6 +200,20 @@ final class StorageManager: Sendable {
         saveSidecar(index, to: diagramIndexURL)
     }
 
+    /// Which meetings were imported from a `.greymeeting` file, and from
+    /// whom. Library-wide, like the topic catalog.
+    var importedMeetingsURL: URL {
+        derivedURL.appendingPathComponent("imported-meetings.json")
+    }
+
+    func loadImportedMeetings() -> ImportedMeetingIndex {
+        loadSidecar(ImportedMeetingIndex.self, at: importedMeetingsURL) ?? ImportedMeetingIndex()
+    }
+
+    func saveImportedMeetings(_ index: ImportedMeetingIndex) {
+        saveSidecar(index, to: importedMeetingsURL)
+    }
+
     /// A meeting's drawn diagrams. Derived from the transcript, so it
     /// outlives the audio.
     func diagramShelfURL(for meetingID: UUID) -> URL {

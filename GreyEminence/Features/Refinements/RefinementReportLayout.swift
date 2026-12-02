@@ -140,7 +140,7 @@ enum RefinementReportLayout {
         let addedConstraintRow = { (text: String) -> AnyView in
             AnyView(RefinementBulletRow(systemImage: "lock.fill", tint: .brown, text: text, caption: "Added in review"))
         }
-        builder.section("Constraints Discovered", systemImage: "lock", count: count(content.constraints.count, .constraints),
+        builder.section("Constraints & Assumptions", systemImage: "lock", count: count(content.constraints.count, .constraints),
                         items: actions.map { actions in
                             board(.constraints, content.constraints.enumerated().map { i, constraint in
                                 let r = review.item(.constraint(i))
@@ -492,7 +492,8 @@ struct RefinementSpecCard: View {
                 case .intent:
                     Text(spec.intent.nonEmpty ?? "No intent stated.")
                         .fixedSize(horizontal: false, vertical: true)
-                case .list(let list): self.list(list.title, spec.items(list))
+                case .list(let list):
+                    if spec.shows(list) { self.list(list.title, spec.items(list)) }
                 }
             }
         }

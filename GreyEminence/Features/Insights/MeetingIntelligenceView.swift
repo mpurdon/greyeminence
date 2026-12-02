@@ -79,10 +79,12 @@ struct MeetingIntelligenceView: View {
                             }
                         } else {
                             Menu {
-                                Button {
-                                    ReProcessingQueue.shared.enqueue(meetingID: meeting.id)
-                                } label: {
-                                    Label("Re-transcribe with large-v3", systemImage: "waveform.badge.checkmark")
+                                if !ImportedMeetings.shared.isImported(meeting.id) {
+                                    Button {
+                                        ReProcessingQueue.shared.enqueue(meetingID: meeting.id)
+                                    } label: {
+                                        Label("Re-transcribe with large-v3", systemImage: "waveform.badge.checkmark")
+                                    }
                                 }
                                 if !meeting.screenFrames.isEmpty {
                                     Button {
@@ -165,6 +167,18 @@ struct MeetingIntelligenceView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.top, 60)
+                } else if let imported = ImportedMeetings.shared.entry(for: meeting.id) {
+                    // Imports carry the record, not the sender's analysis.
+                    ContentUnavailableView {
+                        Label("Not Analyzed Yet", systemImage: "square.and.arrow.down")
+                    } description: {
+                        Text("Imported\(imported.exportedBy.map { " from \($0)" } ?? ""). Analyze it with your settings for a summary, open questions and your action items.")
+                    } actions: {
+                        Button("Analyze") {
+                            reanalyzeTask = Task { await reanalyze() }
+                        }
+                        .disabled(meeting.segments.isEmpty)
+                    }
                 } else {
                     ContentUnavailableView(
                         "No Insights Yet",
@@ -174,6 +188,12 @@ struct MeetingIntelligenceView: View {
                 }
             }
             .padding(.vertical)
+        }
+        .task(id: meeting.id) {
+            // An import that asked to be analysed, now that it's on screen.
+            if MeetingTransferCenter.shared.takeAnalysisRequest(for: meeting.id) {
+                reanalyzeTask = Task { await reanalyze() }
+            }
         }
         .sheet(isPresented: $showExportSheet) {
             ReportExportSheet(meeting: meeting) { options in

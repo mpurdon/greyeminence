@@ -72,13 +72,17 @@ struct RefinementReportContent: Codable, Sendable, Equatable {
         var acceptanceCriteria: [String]
         var decisions: [String]
         var constraints: [String]
+        /// Constraints nobody has checked, kept apart so the spec doesn't
+        /// state them as fact. Absent from specs written before this existed.
+        var assumptions: [String]
         var openQuestions: [String]
 
-        init(intent: String = "", acceptanceCriteria: [String] = [], decisions: [String] = [], constraints: [String] = [], openQuestions: [String] = []) {
+        init(intent: String = "", acceptanceCriteria: [String] = [], decisions: [String] = [], constraints: [String] = [], assumptions: [String] = [], openQuestions: [String] = []) {
             self.intent = intent
             self.acceptanceCriteria = acceptanceCriteria
             self.decisions = decisions
             self.constraints = constraints
+            self.assumptions = assumptions
             self.openQuestions = openQuestions
         }
 
@@ -88,22 +92,31 @@ struct RefinementReportContent: Codable, Sendable, Equatable {
             acceptanceCriteria = c.lossyStrings(.acceptanceCriteria)
             decisions = c.lossyStrings(.decisions)
             constraints = c.lossyStrings(.constraints)
+            assumptions = c.lossyStrings(.assumptions)
             openQuestions = c.lossyStrings(.openQuestions)
         }
 
         /// The spec's listed parts, titled once so the view and the
         /// Markdown can't drift apart.
         enum List: CaseIterable {
-            case criteria, decisions, constraints, questions
+            case criteria, decisions, constraints, assumptions, questions
 
             var title: String {
                 switch self {
                 case .criteria: "Acceptance Criteria"
                 case .decisions: "Important Decisions"
                 case .constraints: "Constraints / Non-goals"
+                case .assumptions: "Assumptions to Verify"
                 case .questions: "Open Questions"
                 }
             }
+        }
+
+        /// Whether the spec shows this part. Assumptions appear only when
+        /// there are some: most specs have none, and a "None." under every
+        /// one would be noise.
+        func shows(_ list: List) -> Bool {
+            list != .assumptions || !assumptions.isEmpty
         }
 
         func items(_ list: List) -> [String] {
@@ -111,6 +124,7 @@ struct RefinementReportContent: Codable, Sendable, Equatable {
             case .criteria: acceptanceCriteria
             case .decisions: decisions
             case .constraints: constraints
+            case .assumptions: assumptions
             case .questions: openQuestions
             }
         }
@@ -562,15 +576,15 @@ enum RefinementReportMarkdown {
         rejected += added(.rejected) { $0.text }
         out.append(list(rejected))
 
-        out.append("## 5. Constraints discovered")
+        out.append("## 5. Constraints and assumptions")
         var constraints: [String] = []
         for (i, item) in content.constraints.enumerated() {
             let r = review.item(.constraint(i))
             guard !r.isLeftOut else { continue }
             let text = r.editedText?.nonEmpty ?? item.text
-            constraints.append(tag(r.priority) + (item.source?.nonEmpty.map { "\(text) _(\($0))_" } ?? text) + noteLines(r))
+            constraints.append(tag(r.constraintStatus) + (item.source?.nonEmpty.map { "\(text) _(\($0))_" } ?? text) + noteLines(r))
         }
-        constraints += added(.constraints) { tag($0.review.priority) + $0.text }
+        constraints += added(.constraints) { tag($0.review.constraintStatus) + $0.text }
         out.append(list(constraints))
 
         out.append("## 6. Implementer- and reviewer-relevant information")
@@ -602,7 +616,7 @@ enum RefinementReportMarkdown {
     static func spec(_ spec: RefinementReportContent.Spec, headingLevel: Int = 2) -> String {
         let h = String(repeating: "#", count: headingLevel)
         var out = ["\(h) Intent", orNone(spec.intent)]
-        for part in RefinementReportContent.Spec.List.allCases {
+        for part in RefinementReportContent.Spec.List.allCases where spec.shows(part) {
             out += ["\(h) \(part.title)", list(spec.items(part))]
         }
         return out.joined(separator: "\n\n")
@@ -624,6 +638,10 @@ enum RefinementReportMarkdown {
 
     private static func tag(_ priority: RefinementPriority?) -> String {
         priority.map { "**[\($0.label)]** " } ?? ""
+    }
+
+    private static func tag(_ status: RefinementConstraintStatus?) -> String {
+        status.map { "**[\($0.label)]** " } ?? ""
     }
 
     private static func noteLines(_ review: RefinementItemReview) -> String {

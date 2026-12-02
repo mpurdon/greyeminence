@@ -19,6 +19,13 @@ enum ScreenShareSettings {
     /// Pixel budget for the vision payload (developer setting). Disk keeps
     /// the full capture; only the copy sent to the API is downscaled.
     static let analysisPixelBudgetKey = "screenShareAnalysisPixelBudget"
+    /// Developer setting: snapshot every meeting-app window during a
+    /// recording, to learn what an in-window share looks like.
+    static let diagnosticsKey = "screenShareDiagnostics"
+    /// Keep screenshots from a video when it is imported as a meeting. Off
+    /// by default: a recording of faces yields many frames, and each one
+    /// that is analysed afterwards is a vision call.
+    static let importVideoFramesKey = "screenShareImportVideoFrames"
 
     static let defaultIntervalSeconds = 15.0
     static let defaultMaxAnalyzedFrames = 200
@@ -29,6 +36,16 @@ enum ScreenShareSettings {
 
     static var isEnabled: Bool {
         UserDefaults.standard.bool(forKey: enabledKey)
+    }
+
+    /// Only with developer tools on.
+    static var diagnosticsEnabled: Bool {
+        UserDefaults.standard.bool(forKey: diagnosticsKey)
+            && UserDefaults.standard.bool(forKey: "developerToolsEnabled")
+    }
+
+    static var importVideoFrames: Bool {
+        UserDefaults.standard.bool(forKey: importVideoFramesKey)
     }
 
     static var autoDetect: Bool {

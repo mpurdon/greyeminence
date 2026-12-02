@@ -4,6 +4,158 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.57.6 — 2026-12-02
+
+**Refinements: constraints are sorted by how sure you are, not by priority**
+- Must / Should / Could / Won't says how much a requirement matters to
+  deliver, which suits acceptance criteria but not constraints — those bound
+  the design rather than ask to be built. The section is now "Constraints &
+  Assumptions", and its boxes are **Confirmed** (checked, and the design has
+  to respect it), **To verify** (said in the meeting, nobody has checked) and
+  **Doesn't apply** (wrong or not relevant; left out of the spec), with To
+  sort as before.
+- The spec keeps them apart: Confirmed constraints stay under Constraints /
+  Non-goals, and To verify ones move to a new **Assumptions to Verify** list
+  rather than being stated as fact. It only appears when there is something
+  in it. The review summary counts how many are still to verify.
+- Nothing you already sorted is lost. Constraints you had put in Must or
+  Should become Confirmed, Could becomes To verify, and Won't becomes
+  Doesn't apply; Ignore stays left out. Acceptance criteria are unchanged.
+
+## 0.57.5 — 2026-12-02
+
+**Refinements opens without the stall**
+- Opening Refinements froze the app for a few seconds. Each row and meeting
+  header counted who spoke by reading the meeting's whole transcript on the
+  main thread — profiled at 55% of the time spent opening the list. The
+  speaker dots are now tallied in the background, one meeting at a time, and
+  fill in as they arrive; the rows keep their height so nothing jumps.
+- The list also stopped fetching every meeting in the store just to keep the
+  few hundred that could be refinements.
+
+## 0.57.4 — 2026-12-02
+
+**Gray band over the top of the detail pane on macOS 27, gone**
+- On macOS 26 and later, AppKit adds a titlebar-height background view to each
+  split-view item. Our split views sit below the toolbar, so on the detail
+  side that view landed on the screen header as a 52pt gray band — it smeared
+  the meeting title and ID, and showed in Archive and Interviews too. It is
+  now hidden for the detail column. The sidebar's glass and the list's own
+  blur under its section headers are unchanged.
+
+## 0.57.3 — 2026-11-12
+
+**A mic that goes silent is flagged within a minute**
+- When the microphone delivers pure silence while the call is audible, a
+  banner now says so after about 60 seconds and clears itself when audio
+  returns. On 2026-11-12 the Yeti sent exact zeros for five minutes —
+  to Teams as well — until the mic was switched in Teams and back.
+- The "System audio has stopped flowing" banner now clears when audio
+  returns, and mic and system-audio banners no longer overwrite each other
+  or other errors.
+
+**Under the hood**
+- Screen-share frame checks, the microphone recorder and the
+  diagnostics snapshot were tidied; the audio thread no longer allocates
+  memory for stereo microphones.
+
+## 0.57.2 — 2026-11-11
+
+**No more false "System audio has stopped flowing" banner**
+- The system-audio watchdog compared against the previous recording's last
+  buffer, so the first seconds of a new recording could show "stopped
+  flowing (62046s)". The timer now starts fresh with each recording.
+
+## 0.57.1 — 2026-11-06
+
+**Your microphone is recorded on every mic, including webcam mics**
+- When Teams used a Logitech C920 webcam's microphone, recordings got
+  nothing from it — every call since late October where Teams picked the
+  webcam has the other participants but not you. The recorder now
+  captures the microphone directly from the device, which works at any
+  sample rate (the C920 runs at 16 kHz, most mics at 48 kHz) and starts
+  reliably.
+- If your microphone does stop sending audio, the recorder keeps trying
+  for the rest of the call instead of giving up after twenty seconds,
+  and switches to your Mac's default microphone in between so you are
+  still recorded. The warning clears itself when your audio is back, and
+  no longer stays up after the recording ends.
+
+**Screen share: no more empty screenshots**
+- "Content sharing has ended", "Loading content…", blank pop-outs and
+  Teams notifications over an empty pop-out are no longer saved as
+  screenshots. They are recognised from the picture itself, so this
+  holds even when on-screen text recognition fails — it failed on every
+  frame from Oct 30 to Nov 5, and those placeholders were kept as
+  content all week.
+- The pop-out is still watched after a share ends, so the next share in
+  it starts a new set of screenshots. A single blank moment mid-share
+  (a slide transition) doesn't end the share.
+- When text recognition is down, frames are no longer all marked
+  "visual only", which had left most of them unanalysed. A run of
+  failures is now logged once as an error.
+
+## 0.57.0 — 2026-10-29
+
+**Import a recording as a meeting**
+- **File → Import Recording…** takes an audio or video file you already
+  have, such as a Teams call recording, a voice memo or a downloaded
+  call (m4a, mp3, wav, aac, aiff, caf, flac, mp4, mov, m4v). The sheet
+  shows its length and size and lets you fix the title and date before
+  importing.
+- The audio is extracted (from a video, its audio track) and goes through
+  the same pipeline as Re-process: on-device Whisper transcription,
+  speaker separation, transcript corrections, the summary and action
+  items, and search indexing. Progress shows on the meeting like any other
+  re-processing job. Allow roughly 20 minutes per hour of audio.
+- A recording is one mixed track, so voices come in as Speaker 1,
+  Speaker 2… and nobody is "Me". Rename them in the meeting.
+- A video can also bring **screenshots**: the picture is sampled at the
+  screenshot interval and the frames that changed are kept, with
+  on-device text recognition, in the meeting's Screen Share tab. This is
+  **off by default**; turn it on in Settings → Screen Share → Imported
+  Video, or per import in the sheet. Frames aren't sent to Claude on
+  import. Choose Analyze in the Screen Share tab to have them described.
+
+## 0.56.0 — 2026-10-26
+
+**Share a meeting with another Grey Eminence user**
+- **Export Meeting…** in a meeting's right-click menu (in the list and
+  the Archive) saves it as one `.greymeeting` file holding the record:
+  the transcript and speaker names, the participants, the title, date,
+  length and call app, and screen-share recaps. The screenshots are on by
+  default; the audio is off by default, since it is most of the file's
+  size. A split meeting's audio can't go, because its file still holds
+  the other part of the recording.
+- The analysis stays with you. Action items are picked for one person,
+  and a summary follows your prompts and model, so the summary, open
+  questions, topics and action items are not in the file. The recipient's
+  Grey Eminence writes its own.
+- **File → Import Meeting…**, or double-clicking the file, shows what it
+  holds and who shared it, then adds it as a meeting of your own,
+  searchable in Ask. **Analyze with my settings after importing** (on by
+  default) runs the analysis as soon as it opens. Left off, the meeting
+  says it hasn't been analysed and offers an **Analyze** button.
+- "Me" is relative, so it is rewritten both ways. The sender's lines go
+  out under their name. Lines under your My Profile name or speaker
+  aliases come in as "Me".
+- The sender is always listed as a participant, even for a meeting with
+  no attendees, and marked as the sender. Participants are matched to
+  your contacts by email, then by name, then by speaker aliases either
+  side knows them by; anyone new is added. The export sheet points out
+  when your own contact has no email, since email is what matches you
+  reliably on someone else's Mac.
+- An imported meeting gets new IDs throughout, so importing the same file
+  twice, or sending a meeting back to the person who recorded it, can't
+  collide with what is already there. The import sheet points out a
+  meeting you already have. Imports show an **Imported** badge in the
+  meeting header and an icon in the list. They can't be re-transcribed:
+  their microphone track is the sender's voice, and re-transcription
+  would label it as you.
+- If you keep audio for a limited time, a meeting older than that loses
+  its imported audio and screenshots at the next launch, like your own
+  recordings. The import sheet says so first.
+
 ## 0.54.2 — 2026-10-09
 
 **Screen-share capture no longer grabs the Teams meeting window**

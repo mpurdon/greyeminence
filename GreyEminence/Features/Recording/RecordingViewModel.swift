@@ -42,6 +42,24 @@ final class RecordingViewModel {
     var topics: [String] = []
     var manualNote: String = ""
     var errorMessage: String?
+    /// Live-capture problems, one slot per kind, so a banner can be set and
+    /// cleared by what it is about — not by comparing message text against
+    /// the shared `errorMessage` slot that other errors overwrite.
+    enum CaptureWarning: Int, Hashable, CaseIterable {
+        case micStalled, micSilent, systemStalled
+    }
+    private(set) var captureWarnings: [CaptureWarning: String] = [:]
+    /// What the recording banner shows: an error first, else a capture warning.
+    var bannerMessage: String? {
+        errorMessage ?? CaptureWarning.allCases.lazy.compactMap { self.captureWarnings[$0] }.first
+    }
+    func setCaptureWarning(_ kind: CaptureWarning, _ message: String) { captureWarnings[kind] = message }
+    func clearCaptureWarning(_ kind: CaptureWarning) { captureWarnings[kind] = nil }
+    /// The banner was dismissed.
+    func dismissBanner() {
+        errorMessage = nil
+        captureWarnings = [:]
+    }
     var micLevel: Float = 0
     var systemLevel: Float = 0
     /// Wall-clock time of the most recent non-silent system-audio buffer.
@@ -447,6 +465,7 @@ final class RecordingViewModel {
         topics = []
         streamingSummary = ""
         errorMessage = nil
+        captureWarnings = [:]
         completedMeeting = nil
         audioWriteFailures = 0
         lastAudioWriteError = nil
@@ -704,6 +723,7 @@ final class RecordingViewModel {
         topics = []
         streamingSummary = ""
         errorMessage = nil
+        captureWarnings = [:]
         completedMeeting = nil
         audioWriteFailures = 0
         lastAudioWriteError = nil
@@ -889,6 +909,8 @@ final class RecordingViewModel {
 
         state = .idle
         aiActivityState = .idle
+        // Live-capture warnings describe a recording that has ended.
+        captureWarnings = [:]
         // Block a new recording from starting until the audio teardown below
         // finishes (cleared in the async task / no-meeting path). See `isFinishing`.
         isFinishing = true
@@ -1236,7 +1258,8 @@ final class RecordingViewModel {
             intervalSeconds: ScreenShareSettings.intervalSeconds,
             autoDetect: ScreenShareSettings.autoDetect,
             changeThreshold: ScreenShareSettings.changeThreshold,
-            maxKeptFrames: ScreenShareSettings.maxKeptFrames
+            maxKeptFrames: ScreenShareSettings.maxKeptFrames,
+            diagnostics: ScreenShareSettings.diagnosticsEnabled
         )
         let task = Task { [weak self] in
             guard let self else { return }
@@ -1665,6 +1688,7 @@ final class RecordingViewModel {
                 var summedAmplitude: Float = 0
                 var lastDiagLog = Date()
                 var silenceWarningSurfaced = false
+                var digitalSilenceWindows = 0
                 let captureStart = Date()
 
                 for await taggedBuffer in micStream {
@@ -1735,6 +1759,30 @@ final class RecordingViewModel {
                                     }
                                 }
                             }
+                        }
+
+                        // A mic that delivers buffers of exact zeros while the
+                        // call is audible is a device that has stopped
+                        // listening — for the call app too (the Yeti did this
+                        // for five minutes on 2026-11-12 until the user
+                        // switched mics in Teams and back). Two windows in a
+                        // row, so a quiet room (RMS ~0.0003) doesn't trip it.
+                        if bufferCountAtFlush > 0, avg < Self.digitalSilenceRMS {
+                            digitalSilenceWindows += 1
+                            if digitalSilenceWindows == 2, !silenceWarningSurfaced {
+                                await MainActor.run {
+                                    self.setCaptureWarning(.micSilent, Self.micSilentMessage)
+                                    self.log.log("Mic is delivering digital silence (avg RMS \(String(format: "%.5f", avg)) for 60s) — the call app likely can't hear it either", category: .audio, level: .warning)
+                                }
+                            }
+                        } else {
+                            if digitalSilenceWindows >= 2 {
+                                await MainActor.run {
+                                    self.clearCaptureWarning(.micSilent)
+                                    self.log.log("Mic audio is back (avg RMS \(String(format: "%.4f", avg)))", category: .audio)
+                                }
+                            }
+                            digitalSilenceWindows = 0
                         }
 
                         bufferCount = 0
@@ -1918,6 +1966,13 @@ final class RecordingViewModel {
         }
     }
 
+    /// Shown while the mic watchdog cannot get audio back; cleared when it
+    /// does and when the recording stops (it outlived the call on 2026-11-05).
+    /// Below this average RMS a mic is sending digital silence, not room tone.
+    static let digitalSilenceRMS: Float = 0.0001
+    static let micSilentMessage = "Your microphone is sending silence, so the call probably can't hear you either. Switch the microphone in the call app and back to wake it."
+    static let micStalledMessage = "Your microphone stopped feeding this recording. Other participants are still being captured, and the recorder keeps trying to reconnect — this goes away when your audio is back."
+
     /// Poll capture services every 2 s for "no buffer received in too long".
     /// Catches the class of failures where the IOProc stops firing silently —
     /// route change, sleep/wake, tap tear-down — which otherwise leave the
@@ -1946,6 +2001,14 @@ final class RecordingViewModel {
                     if micWarned {
                         micWarned = false
                         await micSvc.noteHealthy()
+                        if micRecoveryReported {
+                            // Recovery keeps retrying after the banner; take
+                            // it down once the mic is actually back.
+                            micRecoveryReported = false
+                            await MainActor.run {
+                                self.clearCaptureWarning(.micStalled)
+                            }
+                        }
                     }
                 } else if (micStale ?? .greatestFiniteMagnitude) > 10 {
                     if !micWarned {
@@ -1964,7 +2027,7 @@ final class RecordingViewModel {
                     if await micSvc.recoverIfStalled(reason: "watchdog") == .failed, !micRecoveryReported {
                         micRecoveryReported = true
                         await MainActor.run {
-                            self.errorMessage = "Your microphone stopped feeding this recording and could not be restarted. Other participants are still being captured. Stopping and starting the recording usually clears it."
+                            self.setCaptureWarning(.micStalled, Self.micStalledMessage)
                         }
                     }
                 }
@@ -1973,10 +2036,13 @@ final class RecordingViewModel {
                     if stale > 15 && !sysWarned {
                         await MainActor.run {
                             self.log.log("Audio watchdog: no system buffer for \(Int(stale))s", category: .audio, level: .warning)
-                            self.errorMessage = "System audio has stopped flowing (\(Int(stale))s). This usually means the default output device changed — stopping and restarting the recording may help."
+                            self.setCaptureWarning(.systemStalled, "System audio has stopped flowing (\(Int(stale))s). This usually means the default output device changed — stopping and restarting the recording may help.")
                         }
                         sysWarned = true
                     } else if stale <= 3 {
+                        if sysWarned {
+                            await MainActor.run { self.clearCaptureWarning(.systemStalled) }
+                        }
                         sysWarned = false
                     }
                 }

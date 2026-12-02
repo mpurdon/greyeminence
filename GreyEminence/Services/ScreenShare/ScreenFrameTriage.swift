@@ -14,8 +14,9 @@ enum ScreenFrameTriage {
     /// 64-bit difference hash: downscale to 9×8 grayscale, set bit i when
     /// pixel[x] > pixel[x+1] in its row. Robust against JPEG artifacts and
     /// small cursor movement; layout changes flip many bits.
-    static func dHash(_ image: CGImage) -> UInt64 {
-        let width = 9, height = 8
+    /// The image drawn into a `width`×`height` 8-bit grayscale grid, row-major;
+    /// nil when no context could be made.
+    private static func grayscaleThumbnail(_ image: CGImage, width: Int, height: Int) -> [UInt8]? {
         var pixels = [UInt8](repeating: 0, count: width * height)
         guard let context = CGContext(
             data: &pixels,
@@ -25,9 +26,15 @@ enum ScreenFrameTriage {
             bytesPerRow: width,
             space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { return 0 }
+        ) else { return nil }
         context.interpolationQuality = .medium
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return pixels
+    }
+
+    static func dHash(_ image: CGImage) -> UInt64 {
+        let width = 9, height = 8
+        guard let pixels = grayscaleThumbnail(image, width: width, height: height) else { return 0 }
 
         var hash: UInt64 = 0
         var bit = 0
@@ -99,6 +106,66 @@ enum ScreenFrameTriage {
         return lines.contains { line in
             phrases.contains { line.contains($0) }
         }
+    }
+
+    // MARK: - Nothing shared
+
+    /// Below this share of non-background pixels a frame is empty whatever
+    /// its text says. Calibrated 2026-11-06 on 1,206 frames kept since
+    /// 2026-10-01: share-ended placeholders, "Loading content…", blank white
+    /// pop-outs and stray Save sheets measured 0–4.5%; real content never
+    /// under 8.3% (a dark IDE).
+    static let emptyCoverage = 0.05
+    /// Between `emptyCoverage` and this, a frame is empty when OCR worked and
+    /// found at most `sparseMaxLines` lines — a Teams notification drawn over
+    /// a pop-out that is still loading measured 6.8–7.0% with 3–4 lines,
+    /// while dark, text-heavy shares at 8–13% carry dozens.
+    static let sparseCoverage = 0.10
+    static let sparseMaxLines = 6
+    static let loadingMaxLines = 5
+    static let defaultTolerance = 12
+
+    /// Lowercased phrases of the screens Teams shows before a share has
+    /// anything in it.
+    static let loadingPhrases: [String] = [
+        "loading content",
+    ]
+
+    /// Whether a frame shows nothing worth keeping. Decided from the image
+    /// first so it holds when OCR is down — OCR failed on every frame from
+    /// 2026-10-30 to 2026-11-05, and placeholder screenshots were kept as
+    /// content all week. `ocrText` is nil and `ocrAvailable` false when the
+    /// OCR call threw.
+    static func hasNoSharedContent(coverage: Double, ocrText: String?, ocrAvailable: Bool) -> Bool {
+        if coverage < emptyCoverage { return true }
+        guard ocrAvailable else { return false }   // ambiguous without text: keep
+        let lines = ocrLines(ocrText)
+        if coverage < sparseCoverage, lines.count <= sparseMaxLines { return true }
+        return lines.count <= loadingMaxLines && lines.contains { line in loadingPhrases.contains { line.contains($0) } }
+    }
+
+    /// Fraction of the frame, sampled on a 64×40 grayscale grid, that differs
+    /// from the dominant level by more than a few steps — how much of the
+    /// window is not background. Light and dark mode alike.
+    static func nonBackgroundFraction(_ image: CGImage, tolerance: Int = defaultTolerance) -> Double {
+        // Can't measure: never call it empty.
+        guard let pixels = grayscaleThumbnail(image, width: 64, height: 40) else { return 1 }
+        return nonBackgroundFraction(grayscale: pixels, tolerance: tolerance)
+    }
+
+    /// Pure core of `nonBackgroundFraction`, for tests.
+    static func nonBackgroundFraction(grayscale pixels: [UInt8], tolerance: Int = defaultTolerance) -> Double {
+        guard !pixels.isEmpty else { return 1 }
+        var histogram = [Int](repeating: 0, count: 256)
+        for p in pixels { histogram[Int(p)] += 1 }
+        // Background = the level with the most pixels within ±tolerance.
+        var background = 0, bestCount = -1
+        for level in 0..<256 {
+            let count = histogram[max(0, level - tolerance)...min(255, level + tolerance)].reduce(0, +)
+            if count > bestCount { bestCount = count; background = level }
+        }
+        let off = pixels.reduce(0) { $0 + (abs(Int($1) - background) > tolerance ? 1 : 0) }
+        return Double(off) / Double(pixels.count)
     }
 
     private static func ocrLines(_ text: String?) -> Set<String> {

@@ -1135,8 +1135,10 @@ enum AIPromptTemplates {
         A team refined the feature "{{feature}}" in a meeting. Its rationale \
         was reconstructed from the transcript and then reviewed by a person: \
         they set priorities (Must / Should / Could / Won't) on acceptance \
-        criteria and constraints, rewrote items, answered open questions, \
-        added items and notes, and removed what didn't belong.
+        criteria, said how sure they are of each constraint (Confirmed, or \
+        To verify when nobody has checked it, dropping those that don't \
+        apply), rewrote items, answered open questions, added items and \
+        notes, and removed what didn't belong.
 
         REVIEWED RATIONALE
         {{rationale}}
@@ -1150,6 +1152,7 @@ enum AIPromptTemplates {
           "acceptance_criteria": ["[Must] observable condition", "..."],
           "decisions": ["..."],
           "constraints": ["..."],
+          "assumptions": ["..."],
           "open_questions": ["..."]
         }
 
@@ -1157,9 +1160,14 @@ enum AIPromptTemplates {
         - The review is authoritative. Use the reviewer's wording where they \
         rewrote an item; follow their notes; never bring back anything that \
         isn't in the rationale above.
-        - Keep each criterion's and constraint's priority as a prefix: \
-        "[Must] …". Order criteria Must, Should, Could. A Won't item goes in \
+        - Keep each acceptance criterion's priority as a prefix: "[Must] …". \
+        Order criteria Must, Should, Could. A Won't criterion goes in \
         constraints as an explicit non-goal ("Out of scope: …").
+        - Constraints are what the design has to respect. Write the \
+        [Confirmed] ones, and any with no tag, as plain statements with no \
+        prefix. A [To verify] constraint is an assumption nobody has \
+        checked: put it in assumptions, worded as what needs checking, and \
+        never state it as fact.
         - A resolved question is settled: fold its answer into the criteria, \
         decisions or constraints it affects, and leave it out of \
         open_questions. Only unresolved questions remain there.

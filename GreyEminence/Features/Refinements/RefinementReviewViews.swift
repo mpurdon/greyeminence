@@ -30,16 +30,39 @@ enum RefinementReviewTarget: Hashable {
     }
 }
 
-/// Where a criterion or constraint sits on the priority board.
+/// Where a criterion or constraint sits on its board. Criteria are sorted by
+/// priority; constraints by how sure you are of them, because a constraint
+/// isn't something to deliver but something that bounds the design — what
+/// you decide is whether it's real.
 enum RefinementBucket: String, CaseIterable, Identifiable {
-    case unsorted, must, should, could, wont, ignore
+    case unsorted
+    // Acceptance criteria
+    case must, should, could, wont, ignore
+    // Constraints
+    case confirmed, toVerify, doesNotApply
 
     var id: String { rawValue }
 
     /// The boxes, in order; `.unsorted` is the workspace above them.
-    static let boxes: [RefinementBucket] = [.must, .should, .could, .wont, .ignore]
+    static func boxes(for section: RefinementReviewSection) -> [RefinementBucket] {
+        section == .constraints ? [.confirmed, .toVerify, .doesNotApply] : [.must, .should, .could, .wont, .ignore]
+    }
 
-    init(_ review: RefinementItemReview) {
+    /// What "Move to" offers.
+    static func choices(for section: RefinementReviewSection) -> [RefinementBucket] {
+        [.unsorted] + boxes(for: section)
+    }
+
+    init(_ review: RefinementItemReview, in section: RefinementReviewSection) {
+        if section == .constraints {
+            if review.isLeftOut { self = .doesNotApply; return }
+            switch review.constraintStatus {
+            case .confirmed: self = .confirmed
+            case .toVerify: self = .toVerify
+            case nil: self = .unsorted
+            }
+            return
+        }
         if review.isLeftOut { self = .ignore; return }
         switch review.priority {
         case .must: self = .must
@@ -58,6 +81,9 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .could: "Could"
         case .wont: "Won't"
         case .ignore: "Ignore"
+        case .confirmed: "Confirmed"
+        case .toVerify: "To verify"
+        case .doesNotApply: "Doesn't apply"
         }
     }
 
@@ -69,6 +95,9 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .could: .blue
         case .wont: .gray
         case .ignore: .secondary
+        case .confirmed: .green
+        case .toVerify: .orange
+        case .doesNotApply: .secondary
         }
     }
 
@@ -80,18 +109,30 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .could: "Nice to have"
         case .wont: "Decided against — goes in the spec as a non-goal"
         case .ignore: "Left out of the spec entirely"
+        case .confirmed: "Checked and true — the design has to respect it"
+        case .toVerify: "Said in the meeting, but nobody has checked it"
+        case .doesNotApply: "Wrong, or not relevant here — left out of the spec"
         }
     }
 
+    /// Dimmed and counted as left out: it won't be in the spec.
+    var isLeftOut: Bool { self == .ignore || self == .doesNotApply }
+
     /// Filing an item here.
     func apply(to review: inout RefinementItemReview) {
-        review.isLeftOut = self == .ignore
+        review.isLeftOut = isLeftOut
         switch self {
         case .must: review.priority = .must
         case .should: review.priority = .should
         case .could: review.priority = .could
         case .wont: review.priority = .wont
         case .unsorted, .ignore: review.priority = nil
+        case .confirmed, .toVerify, .doesNotApply: review.priority = nil
+        }
+        switch self {
+        case .confirmed: review.constraintStatus = .confirmed
+        case .toVerify: review.constraintStatus = .toVerify
+        default: review.constraintStatus = nil
         }
     }
 }
@@ -139,9 +180,13 @@ struct RefinementReviewedItem: View {
                 row
                     .opacity(review.isLeftOut ? 0.4 : 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // On screen the board's boxes show priority; the PDF shows chips.
-                if let priority = review.priority, actions == nil {
-                    RefinementPriorityChip(priority: priority)
+                // On screen the board's boxes show where it sits; the PDF shows chips.
+                if actions == nil {
+                    if let priority = review.priority {
+                        RefinementPriorityChip(priority: priority)
+                    } else if let status = review.constraintStatus {
+                        RefinementConstraintChip(status: status)
+                    }
                 }
                 if let actions {
                     controls(actions)
@@ -189,11 +234,11 @@ struct RefinementReviewedItem: View {
                 if section?.hasPriority == true {
                     Divider()
                     Menu("Move to") {
-                        ForEach(RefinementBucket.allCases) { bucket in
+                        ForEach(RefinementBucket.choices(for: section ?? .criteria)) { bucket in
                             Button {
                                 actions.update(target) { bucket.apply(to: &$0) }
                             } label: {
-                                if RefinementBucket(review) == bucket {
+                                if RefinementBucket(review, in: section ?? .criteria) == bucket {
                                     Label(bucket.label, systemImage: "checkmark")
                                 } else {
                                     Text(bucket.label)
@@ -226,7 +271,7 @@ struct RefinementReviewedItem: View {
             .fixedSize()
             // The card around it shows the drag hand; the menu is a click.
             .hoverCursor(.arrow)
-            .help(section?.hasPriority == true ? "Reword, add a note, or move to a priority" : "Reword, add a note, resolve, or ignore")
+            .help(section == .constraints ? "Reword, add a note, or say how sure you are" : section?.hasPriority == true ? "Reword, add a note, or move to a priority" : "Reword, add a note, resolve, or ignore")
         }
     }
 
@@ -325,6 +370,27 @@ struct RefinementPriorityChip: View {
         case .should: .orange
         case .could: .blue
         case .wont: .secondary
+        }
+    }
+}
+
+struct RefinementConstraintChip: View {
+    let status: RefinementConstraintStatus
+
+    var body: some View {
+        Text(status.label.uppercased())
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+
+    private var tint: Color {
+        switch status {
+        case .confirmed: .green
+        case .toVerify: .orange
         }
     }
 }
@@ -429,12 +495,13 @@ struct RefinementReviewBar: View {
         }
         var parts: [String] = []
         let total = p.prioritized + p.needingPriority
-        if total > 0 { parts.append("\(p.prioritized) of \(total) prioritized") }
+        if total > 0 { parts.append("\(p.prioritized) of \(total) sorted") }
+        if p.toVerify > 0 { parts.append("\(p.toVerify) to verify") }
         if p.openQuestions > 0 { parts.append("\(p.openQuestions) open question\(p.openQuestions == 1 ? "" : "s")") }
         if p.notes > 0 { parts.append("\(p.notes) note\(p.notes == 1 ? "" : "s")") }
         if p.leftOut > 0 { parts.append("\(p.leftOut) left out") }
         let status = parts.isEmpty ? "Nothing reviewed yet." : parts.joined(separator: " · ") + "."
-        return status + " Set priorities, reword, add notes and answers with the controls beside each item; accept when it says what was decided."
+        return status + " Sort criteria by priority and constraints by how sure you are, reword, add notes and answers with the controls beside each item; accept when it says what was decided."
     }
 }
 
@@ -546,11 +613,11 @@ struct RefinementPriorityBoard: View {
     @State private var targeted: RefinementBucket?
 
     var body: some View {
-        let grouped = Dictionary(grouping: entries) { RefinementBucket($0.review) }
+        let grouped = Dictionary(grouping: entries) { RefinementBucket($0.review, in: section) }
         // The boxes first — closed, one line each — so the workspace below
         // is where the sorting happens and the counts sit where you look.
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(RefinementBucket.boxes) { bucket in
+            ForEach(RefinementBucket.boxes(for: section)) { bucket in
                 box(bucket, grouped[bucket] ?? [])
             }
             box(.unsorted, grouped[.unsorted] ?? [])
@@ -629,7 +696,7 @@ struct RefinementPriorityBoard: View {
                 }
                 Text(bucket.label.uppercased())
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(bucket == .unsorted || bucket == .ignore ? Color.secondary : bucket.tint)
+                    .foregroundStyle(bucket == .unsorted || bucket.isLeftOut ? Color.secondary : bucket.tint)
                 Text("\(count)")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 6)

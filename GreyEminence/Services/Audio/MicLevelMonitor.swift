@@ -189,26 +189,7 @@ final class MicLevelMonitor {
     }
 
     private nonisolated static func setInputDevice(uid: String, on engine: AVAudioEngine) {
-        var deviceID: AudioDeviceID = 0
-        var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        var uidCF = uid as CFString
-        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            UInt32(MemoryLayout<CFString>.size),
-            &uidCF,
-            &dataSize,
-            &deviceID
-        )
-
-        guard status == noErr else { return }
+        guard let deviceID = AudioDeviceInfo.deviceID(forUID: uid) else { return }
 
         var inputDeviceID = deviceID
         AudioUnitSetProperty(

@@ -251,6 +251,7 @@ struct ArchiveView: View {
                                 .contextMenu {
                                     MeetingPinButton(meeting: meeting)
                                     MeetingRefinementButton(meeting: meeting)
+                                    MeetingExportButton(meeting: meeting)
                                     Divider()
                                     Button(role: .destructive) {
                                         deleteMeeting(meeting)

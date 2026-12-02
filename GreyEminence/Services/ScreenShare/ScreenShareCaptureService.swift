@@ -93,45 +93,89 @@ struct ShareFrameGate: Equatable, Sendable {
     enum Outcome: Equatable, Sendable {
         /// The placeholder: drop the frame; `closesShare` when a share was open.
         case placeholder(closesShare: Bool)
+        /// Nothing shared on screen — blank, loading, a notification over an
+        /// empty pop-out. Dropped, never kept; closes an open share only
+        /// once it persists (`emptyFramesToClose`).
+        case empty(closesShare: Bool)
         /// Content: keep the frame; `opensShare` when it starts a new share.
         case keep(opensShare: Bool)
     }
 
+    /// What a read frame shows; see `ScreenFrameTriage.hasNoSharedContent`.
+    enum Verdict: Equatable, Sendable {
+        case content
+        /// The app's own "sharing has ended" screen — ends the share at once.
+        case placeholder
+        case empty
+
+        /// The placeholder wins over emptiness (it also ends a share at
+        /// once); otherwise the image/OCR rule decides.
+        static func classify(ocrText: String?, ocrAvailable: Bool, coverage: Double, phrases: [String]) -> Verdict {
+            if ScreenFrameTriage.isShareEndedPlaceholder(ocrText: ocrText, phrases: phrases) { return .placeholder }
+            if ScreenFrameTriage.hasNoSharedContent(coverage: coverage, ocrText: ocrText, ocrAvailable: ocrAvailable) { return .empty }
+            return .content
+        }
+    }
+
+    /// An empty frame mid-share can be a slide transition or a re-render; two
+    /// checks in a row (≥ 6 s apart at the waiting cadence) is a real end.
+    static let emptyFramesToClose = 2
+
     let threshold: Int
     private(set) var shareOpen = false
     private(set) var lastKeptHash: UInt64?
-    /// The placeholder's image while it's showing, so the wait for the next
-    /// share costs a screenshot and a hash, not OCR.
+    /// The placeholder's (or empty screen's) image while it's showing, so the
+    /// wait for the next share costs a screenshot and a hash, not OCR.
     private(set) var placeholderHash: UInt64?
+    /// Consecutive empty checks while a share is open.
+    private(set) var emptyStreak = 0
 
     init(threshold: Int) { self.threshold = threshold }
 
     /// Waiting on a placeholder: check often so a new share is caught fast.
     var isWaitingOnPlaceholder: Bool { placeholderHash != nil }
 
-    func precheck(_ hash: UInt64) -> Step {
+    mutating func precheck(_ hash: UInt64) -> Step {
         if let placeholderHash, ScreenFrameTriage.hammingDistance(hash, placeholderHash) < threshold {
             return .stillPlaceholder
         }
         if shareOpen, !ScreenFrameTriage.shouldKeep(hash: hash, lastKeptHash: lastKeptHash, threshold: threshold) {
+            // The shared content is back after an empty blip.
+            emptyStreak = 0
+            placeholderHash = nil
             return .unchanged
         }
         return .readText
     }
 
-    mutating func decide(_ hash: UInt64, isPlaceholder: Bool) -> Outcome {
-        if isPlaceholder {
+    mutating func decide(_ hash: UInt64, verdict: Verdict) -> Outcome {
+        switch verdict {
+        case .placeholder:
             placeholderHash = hash
             let closes = shareOpen
-            shareOpen = false
-            lastKeptHash = nil
+            closeShare()
             return .placeholder(closesShare: closes)
+        case .empty:
+            placeholderHash = hash
+            return .empty(closesShare: stillEmpty())
+        case .content:
+            placeholderHash = nil
+            emptyStreak = 0
+            let opens = !shareOpen
+            shareOpen = true
+            lastKeptHash = hash
+            return .keep(opensShare: opens)
         }
-        placeholderHash = nil
-        let opens = !shareOpen
-        shareOpen = true
-        lastKeptHash = hash
-        return .keep(opensShare: opens)
+    }
+
+    /// The same empty screen again (`precheck` said `.stillPlaceholder`).
+    /// Returns true when this closes the open share.
+    mutating func stillEmpty() -> Bool {
+        guard shareOpen else { return false }
+        emptyStreak += 1
+        guard emptyStreak >= Self.emptyFramesToClose else { return false }
+        closeShare()
+        return true
     }
 
     /// A different window, or none: nothing is open or remembered.
@@ -139,12 +183,14 @@ struct ShareFrameGate: Equatable, Sendable {
         shareOpen = false
         lastKeptHash = nil
         placeholderHash = nil
+        emptyStreak = 0
     }
 
     /// The share closed for another reason (the window went, the cap).
     mutating func closeShare() {
         shareOpen = false
         lastKeptHash = nil
+        emptyStreak = 0
     }
 }
 
@@ -164,7 +210,14 @@ actor ScreenShareCaptureService {
         /// ~1.15 MP — Claude vision's cost/quality sweet spot; plenty for OCR.
         var targetPixelCount: Int = 1_150_000
         var jpegQuality: Double = 0.7
+        /// Snapshot every meeting-app window every `diagnosticsInterval`
+        /// (developer setting) — see `captureDiagnostics`.
+        var diagnostics: Bool = false
     }
+
+    static let diagnosticsInterval: Double = 30
+    /// Two hours of snapshots at the interval.
+    static let diagnosticsCap = 240
 
     /// Per-app share-window heuristics live in `ShareAppProfiles` — data-driven
     /// so adapting to a Teams or Discord UI change is an edit there, not here.
@@ -209,11 +262,20 @@ actor ScreenShareCaptureService {
     private var currentProfile: ShareAppProfile?
     private var gate = ShareFrameGate(threshold: ScreenShareSettings.defaultChangeThreshold)
     private var sequence = 0
-    private var lastKeptOCR: String?
+    /// The last kept frame's OCR text. nil = unknown (no frame yet, or its OCR
+    /// threw); `.some(nil)` = OCR worked and found no text.
+    private var lastKeptOCR: String??
+    /// Consecutive OCR failures; at `ocrDownAfter` the outage is logged once
+    /// as an error.
+    private var ocrFailureStreak = 0
+    static let ocrDownAfter = 3
     private var keptCount = 0
     private var missedPolls = 0
     private var lastCaptureAt: Date?
     private var lastReportedCandidateIDs: [CGWindowID] = []
+    private var lastDiagnosticsAt: Date?
+    private var diagnosticsCount = 0
+    private var diagnosticsRunning = false
     // MARK: Lifecycle
 
     func start(meetingID: UUID, config: Config) -> AsyncStream<ScreenCaptureEvent> {
@@ -225,6 +287,9 @@ actor ScreenShareCaptureService {
         self.frameCapReached = false
         self.manualWindowID = nil
         self.keptCount = 0
+        self.lastDiagnosticsAt = nil
+        self.diagnosticsCount = 0
+        self.ocrFailureStreak = 0
         self.gate = ShareFrameGate(threshold: config.changeThreshold)
 
         let (stream, continuation) = AsyncStream.makeStream(of: ScreenCaptureEvent.self)
@@ -313,6 +378,14 @@ actor ScreenShareCaptureService {
                    now.timeIntervalSince(lastCaptureAt ?? .distantPast) >= interval {
                     lastCaptureAt = now
                     await captureFrame()
+                }
+                if config.diagnostics, !diagnosticsRunning, diagnosticsCount < Self.diagnosticsCap,
+                   now.timeIntervalSince(lastDiagnosticsAt ?? .distantPast) >= Self.diagnosticsInterval {
+                    lastDiagnosticsAt = now
+                    diagnosticsRunning = true
+                    // Off the poll loop: N windows of OCR must not delay the
+                    // next frame check.
+                    Task { await self.runDiagnostics() }
                 }
             }
             try? await Task.sleep(for: .seconds(1))
@@ -424,6 +497,32 @@ actor ScreenShareCaptureService {
         gate.closeShare()
         continuation?.yield(.sessionEnded(sessionID: sessionID, reason: reason))
         LogManager.send("Screen capture stopped: \(reason.logReason)", category: .screen, meetingID: meetingID)
+    }
+
+    /// The pop-out has shown nothing for `ShareFrameGate.emptyFramesToClose`
+    /// checks in a row: the share is over, the window stays watched.
+    /// Tracks consecutive OCR failures: quiet warnings, one loud line when it
+    /// stays down (the week of 2026-10-30 lost placeholder detection to this
+    /// unnoticed), one line when it comes back.
+    private func noteOCR(failure error: Error?) {
+        guard let error else {
+            if ocrFailureStreak >= Self.ocrDownAfter {
+                LogManager.send("Frame OCR working again after \(ocrFailureStreak) failures", category: .screen, meetingID: meetingID)
+            }
+            ocrFailureStreak = 0
+            return
+        }
+        ocrFailureStreak += 1
+        if ocrFailureStreak == Self.ocrDownAfter {
+            LogManager.send("Frame OCR is down (\(ocrFailureStreak) failures in a row: \(error.localizedDescription)) — empty frames are now judged from the image alone; text and share-ended detection are unavailable until it recovers", category: .screen, level: .error, meetingID: meetingID)
+        } else if ocrFailureStreak < Self.ocrDownAfter {
+            LogManager.send("Frame OCR failed: \(error.localizedDescription)", category: .screen, level: .warning, meetingID: meetingID)
+        }
+    }
+
+    private func closeEmptyShare(_ sessionID: UUID) {
+        LogManager.send("Nothing shared in \"\(currentWindowTitle)\" (window \(currentWindowID.map(String.init) ?? "?")) for \(ShareFrameGate.emptyFramesToClose) checks — share closed, still watching the window for the next share", category: .screen, meetingID: meetingID)
+        endSession(sessionID, reason: .shareEnded)
     }
 
     private func reportCandidatesIfChanged(_ candidates: [WindowCandidate]) {
@@ -578,6 +677,22 @@ actor ScreenShareCaptureService {
 
     // MARK: Capture
 
+    /// A window screenshot at the capture resolution (retina, scaled to the
+    /// configured pixel budget).
+    private func screenshot(of window: SCWindow) async throws -> CGImage {
+        let configuration = SCStreamConfiguration()
+        let size = ScreenFrameTriage.scaledSize(
+            for: CGSize(width: window.frame.width * 2, height: window.frame.height * 2),
+            targetPixelCount: config.targetPixelCount
+        )
+        configuration.width = Int(size.width)
+        configuration.height = Int(size.height)
+        configuration.showsCursor = false
+        return try await SCScreenshotManager.captureImage(
+            contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration
+        )
+    }
+
     private func captureFrame() async {
         guard let windowID = currentWindowID, let meetingID else { return }
 
@@ -592,22 +707,9 @@ actor ScreenShareCaptureService {
             return
         }
 
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let configuration = SCStreamConfiguration()
-        let pixelSize = ScreenFrameTriage.scaledSize(
-            for: CGSize(width: window.frame.width * 2, height: window.frame.height * 2),
-            targetPixelCount: config.targetPixelCount
-        )
-        configuration.width = Int(pixelSize.width)
-        configuration.height = Int(pixelSize.height)
-        configuration.showsCursor = false
-
         let image: CGImage
         do {
-            image = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: configuration
-            )
+            image = try await screenshot(of: window)
         } catch {
             missedPolls += 1
             LogManager.send("Frame capture failed: \(error.localizedDescription)", category: .screen, level: .warning, meetingID: meetingID)
@@ -622,6 +724,9 @@ actor ScreenShareCaptureService {
         let distance = gate.lastKeptHash.map { ScreenFrameTriage.hammingDistance(hash, $0) }
         switch gate.precheck(hash) {
         case .stillPlaceholder:
+            if gate.stillEmpty(), let sessionID = currentSessionID {
+                closeEmptyShare(sessionID)
+            }
             return
         case .unchanged:
             if let sessionID = currentSessionID { continuation?.yield(.frameDropped(sessionID: sessionID)) }
@@ -631,27 +736,33 @@ actor ScreenShareCaptureService {
             break
         }
 
+        let coverage = ScreenFrameTriage.nonBackgroundFraction(image)
         var ocrText: String?
+        var ocrAvailable = true
         do {
             ocrText = try await ScreenFrameTriage.recognizeText(in: image)
+            noteOCR(failure: nil)
         } catch {
-            LogManager.send("Frame OCR failed (keeping frame without text): \(error.localizedDescription)", category: .screen, level: .warning, meetingID: meetingID)
+            ocrAvailable = false
+            noteOCR(failure: error)
         }
         // The window may have changed while OCR ran.
         guard windowID == currentWindowID else { return }
 
-        // The app's "sharing has ended" placeholder is never content. It
-        // closes the share, but the window stays watched: the next
-        // presenter, or the next thing shared, often lands in the same
-        // pop-out, and it's checked every few seconds until it does.
-        let wasOpen = currentSessionID
-        let isPlaceholder = ScreenFrameTriage.isShareEndedPlaceholder(
+        // Neither the app's "sharing has ended" placeholder nor an empty
+        // pop-out is content: the frame is never kept, and the window stays
+        // watched — the next presenter, or the next thing shared, often
+        // lands in the same pop-out, and it's checked every few seconds
+        // until it does.
+        let verdict = ShareFrameGate.Verdict.classify(
             ocrText: ocrText,
+            ocrAvailable: ocrAvailable,
+            coverage: coverage,
             phrases: currentProfile?.shareEndedPhrases ?? ScreenFrameTriage.shareEndedPhrases
         )
-        switch gate.decide(hash, isPlaceholder: isPlaceholder) {
+        switch gate.decide(hash, verdict: verdict) {
         case .placeholder(let closesShare):
-            if closesShare, let sessionID = wasOpen {
+            if closesShare, let sessionID = currentSessionID {
                 continuation?.yield(.frameDropped(sessionID: sessionID))
                 LogManager.send("Share-ended placeholder in \"\(currentWindowTitle)\" (window \(windowID)) — share closed, frame dropped, still watching the window for the next share", category: .screen, meetingID: meetingID)
                 endSession(sessionID, reason: .shareEnded)
@@ -659,13 +770,27 @@ actor ScreenShareCaptureService {
                 LogManager.send("Placeholder showing in \"\(currentWindowTitle)\" (window \(windowID)) — waiting for content", category: .screen, meetingID: meetingID)
             }
             return
+        case .empty(let closesShare):
+            if let sessionID = currentSessionID {
+                continuation?.yield(.frameDropped(sessionID: sessionID))
+                if closesShare {
+                    closeEmptyShare(sessionID)
+                    return
+                }
+            }
+            LogManager.send("Nothing shared in \"\(currentWindowTitle)\" (window \(windowID), \(String(format: "%.1f", coverage * 100))% non-background, OCR \(ocrAvailable ? "\(ocrText?.count ?? 0) chars" : "down")) — frame dropped, watching for content", category: .screen, meetingID: meetingID)
+            return
         case .keep(let opensShare):
             if opensShare { startSession() }
         }
         guard let sessionID = currentSessionID else { return }
 
+        // Without OCR there is no telling a visual-only change from a new
+        // slide; marking every frame visual-only starved analysis while OCR
+        // was down (91 of 161 frames skipped).
         let visualOnly = sequence > 0
-            && ScreenFrameTriage.isVisualOnlyChange(previousOCR: lastKeptOCR, currentOCR: ocrText)
+            && ocrAvailable
+            && lastKeptOCR.map { ScreenFrameTriage.isVisualOnlyChange(previousOCR: $0, currentOCR: ocrText) } == true
 
         guard let jpeg = Self.encodeJPEG(image, quality: config.jpegQuality) else {
             LogManager.send("Frame JPEG encode failed", category: .screen, level: .warning, meetingID: meetingID)
@@ -696,7 +821,7 @@ actor ScreenShareCaptureService {
         )
         sequence += 1
         keptCount += 1
-        lastKeptOCR = ocrText
+        lastKeptOCR = ocrAvailable ? .some(ocrText) : nil
         continuation?.yield(.frameKept(frame))
         LogManager.send(
             "Frame kept #\(frame.sequence) (Δ\(distance.map(String.init) ?? "first"), \(jpeg.count / 1024) KB, OCR \(ocrText?.count ?? 0) chars\(visualOnly ? ", visual-only" : ""))",
@@ -710,6 +835,112 @@ actor ScreenShareCaptureService {
             LogManager.send("Frame cap reached (\(keptCount)) — capture stopped for this recording", category: .screen, level: .warning, meetingID: meetingID)
         }
     }
+
+    // MARK: Diagnostics
+
+    /// One line of `share-diagnostics/index.jsonl`.
+    struct DiagnosticsEntry: Codable {
+        let at: Date
+        let windowID: CGWindowID
+        let title: String
+        let app: String
+        let bundleID: String
+        let frame: [Double]
+        let layer: Int
+        let score: Int
+        /// The window capture is watching, and whether a share is open in it.
+        let watched: Bool
+        let shareOpen: Bool
+        let ocrCharacters: Int
+        let image: String
+        /// `ScreenFrameTriage.nonBackgroundFraction` — for tuning the
+        /// empty-frame thresholds against what the window really showed.
+        let coverage: Double?
+        /// The OCR error, when it threw (otherwise the text file is empty
+        /// for no visible reason).
+        let ocrError: String?
+    }
+
+    /// Developer diagnostic: a screenshot, its OCR text and its metadata for
+    /// every on-screen window of a known meeting app — the meeting window
+    /// included, popped out or not — so what Teams shows during an in-window
+    /// share can be studied rather than guessed. Written next to the
+    /// recording under `share-diagnostics/`, never analysed or uploaded.
+    private func runDiagnostics() async {
+        await captureDiagnostics()
+        diagnosticsRunning = false
+    }
+
+    private func captureDiagnostics() async {
+        guard let meetingID,
+              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
+        let windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        let candidates = Self.candidates(from: content.windows, displayFrames: content.displays.map(\.frame))
+            .filter { ShareAppProfiles.profile(for: $0.bundleID) != nil }
+        guard !candidates.isEmpty else { return }
+
+        let stamp = Self.diagnosticsStamp.string(from: Date())
+        let base = StorageManager.shared.recordingDirectory(for: meetingID)
+            .appendingPathComponent("share-diagnostics", isDirectory: true)
+        let folder = base.appendingPathComponent(stamp, isDirectory: true)
+        var folderReady = false   // created on the first window that captures, so a failed tick leaves no empty folder
+        diagnosticsCount += 1
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var lines: [String] = []
+        for candidate in candidates {
+            guard let window = windows[candidate.id] else { continue }
+            guard let image = try? await screenshot(of: window),
+                  let jpeg = Self.encodeJPEG(image, quality: config.jpegQuality) else { continue }
+            if !folderReady {
+                do {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    folderReady = true
+                } catch {
+                    LogManager.send("Share diagnostics: can't create \(folder.lastPathComponent): \(error.localizedDescription)", category: .screen, level: .warning, meetingID: meetingID)
+                    return
+                }
+            }
+            var ocr = ""
+            var ocrError: String?
+            do {
+                ocr = try await ScreenFrameTriage.recognizeText(in: image) ?? ""
+            } catch {
+                ocrError = error.localizedDescription
+            }
+            let name = "window-\(candidate.id)"
+            try? jpeg.write(to: folder.appendingPathComponent("\(name).jpg"), options: .atomic)
+            try? ocr.write(to: folder.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
+            let entry = DiagnosticsEntry(
+                at: Date(), windowID: candidate.id, title: candidate.title, app: candidate.appName,
+                bundleID: candidate.bundleID,
+                frame: [candidate.frame.minX, candidate.frame.minY, candidate.frame.width, candidate.frame.height].map(Double.init),
+                layer: candidate.windowLayer, score: candidate.score,
+                watched: candidate.id == currentWindowID, shareOpen: candidate.id == currentWindowID && currentSessionID != nil,
+                ocrCharacters: ocr.count, image: "\(stamp)/\(name).jpg",
+                coverage: ScreenFrameTriage.nonBackgroundFraction(image), ocrError: ocrError
+            )
+            if let data = try? encoder.encode(entry), let line = String(data: data, encoding: .utf8) { lines.append(line) }
+        }
+        let index = base.appendingPathComponent("index.jsonl")
+        let text = lines.map { $0 + "\n" }.joined()
+        if let handle = try? FileHandle(forWritingTo: index) {
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? text.write(to: index, atomically: true, encoding: .utf8)
+        }
+        LogManager.send("Share diagnostics: \(lines.count) window(s) → share-diagnostics/\(stamp)", category: .screen, meetingID: meetingID)
+    }
+
+    private static let diagnosticsStamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HHmmss"
+        return formatter
+    }()
 
     private static func encodeJPEG(_ image: CGImage, quality: Double) -> Data? {
         let data = NSMutableData()

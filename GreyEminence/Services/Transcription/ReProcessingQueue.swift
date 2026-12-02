@@ -129,6 +129,12 @@ final class ReProcessingQueue {
     /// Add a meeting to the queue. Safe to call from any isolation.
     func enqueue(meetingID: UUID) {
         guard !pending.contains(meetingID), current?.id != meetingID else { return }
+        // An imported meeting's microphone track is the sender's voice, and
+        // re-transcription labels the microphone "Me" — the recipient.
+        guard !ImportedMeetings.shared.isImported(meetingID) else {
+            LogManager.send("ReProcessingQueue: not re-transcribing imported meeting \(meetingID)", category: .transcription)
+            return
+        }
         pending.append(meetingID)
         persistPending()
         if let context = modelContainer?.mainContext,

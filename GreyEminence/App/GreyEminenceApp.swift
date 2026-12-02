@@ -167,6 +167,14 @@ struct GreyEminenceApp: App {
                     updaterController.checkForUpdates(nil)
                 }
             }
+            CommandGroup(replacing: .importExport) {
+                Button("Import Meeting\u{2026}") {
+                    MeetingTransferCenter.shared.chooseFilesToImport()
+                }
+                Button("Import Recording\u{2026}") {
+                    MeetingTransferCenter.shared.chooseRecordingsToImport()
+                }
+            }
             CommandGroup(replacing: .help) {
                 HelpMenuCommands()
             }

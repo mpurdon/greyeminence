@@ -39,6 +39,14 @@ struct MeetingRowView: View {
                             .accessibilityLabel("Pinned")
                     }
 
+                    if ImportedMeetings.shared.isImported(meeting.id) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.caption2)
+                            .foregroundStyle(.purple)
+                            .help("Imported from a meeting file")
+                            .accessibilityLabel("Imported")
+                    }
+
                     Text(meeting.title)
                         .fontWeight(.medium)
                         .lineLimit(1)

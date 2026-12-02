@@ -1,64 +1,93 @@
 import AVFoundation
+import CoreAudio
 import os
 
+/// Captures the microphone with a Core Audio IOProc on the device itself.
+///
+/// Until v0.56 this used `AVAudioEngine` with `CurrentDevice` set on the input
+/// node. That never delivered a buffer from the Logitech C920 webcam mic
+/// (16 kHz hardware): after switching device the input node still reported
+/// the previous device's 48 kHz format, the tap was installed in it, and the
+/// input side of the engine does no rate conversion — so every recording in
+/// which Teams used the C920 (2026-10-22 onwards) lost the user's voice.
+/// Tapping in the hardware format fixed the format but still failed to start
+/// about one time in three; a plain IOProc started 10 of 10 times, first
+/// audio inside 0.1 s. Measured 2026-11-06 with scratch harnesses.
+///
+/// Buffers are mono Float32 at the device's own rate, in ~100 ms chunks, so
+/// downstream (writer, ASR, diarization) sees the same shape for every mic.
 actor MicrophoneCaptureService {
-    private var audioEngine: AVAudioEngine?
     private var isCapturing = false
     private var continuation: AsyncStream<TaggedAudioBuffer>.Continuation?
 
-    /// Last buffer delivery timestamp, updated from the audio tap on a
-    /// non-actor thread. The watchdog reads this synchronously to detect a
-    /// stuck capture (IOProc stopped firing — route change, sleep/wake,
-    /// tap revoked) without hopping actors per buffer.
+    /// The running device and IOProc. `kAudioObjectUnknown` / nil when torn down.
+    private var deviceID: AudioDeviceID = kAudioObjectUnknown
+    private var ioProcID: AudioDeviceIOProcID?
+    private var accumulator: MicChunkAccumulator?
+    private var deviceListeners: [MicPropertyListener] = []
+    private var defaultDeviceListener: MicPropertyListener?
+    private let listenerQueue = DispatchQueue(label: "com.greyeminence.mic.listeners")
+
+    /// Last buffer delivery timestamp, updated from the IOProc on the audio
+    /// thread. The watchdog reads this synchronously to detect a stuck
+    /// capture without hopping actors per buffer.
     private let lastBufferAt = OSAllocatedUnfairLock<Date?>(initialState: nil)
-    /// Buffers handed to the stream by the tap; see `SystemAudioCaptureService`.
+    /// Buffers handed to the stream; see `SystemAudioCaptureService`.
     private let delivered = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     nonisolated var deliveredBufferCount: Int {
         delivered.withLock { $0 }
     }
 
-    let bufferSize: AVAudioFrameCount = 4096
-
-    /// Uptime at which this capture began. Preserved across engine rebuilds so
+    /// Uptime at which this capture began. Preserved across rebuilds so
     /// buffer timestamps stay on one continuous timeline — a recovery must not
     /// restart segment times at zero.
     private var captureStartUptime: Double = 0
+    /// The device the recording asked for (the call app's mic), else nil for
+    /// the Settings preference / system default.
     private var requestedDeviceUID: String?
-    private var configChangeObserver: NSObjectProtocol?
-    /// Bounded so a device that can never deliver doesn't spin forever.
-    private var recoveryAttempts = 0
+    /// Recovery bookkeeping; reset whenever a capture starts.
+    private struct RecoveryState {
+        /// Restart attempts since audio last flowed.
+        var attempts = 0
+        var lastAt: Date = .distantPast
+        /// True while running on the system default because the requested
+        /// device stopped delivering; see `recoverCapture`.
+        var onFallback = false
+    }
+    private var recovery = RecoveryState()
+    /// Fast attempts before the watchdog reports failure to the user. After
+    /// that, retries continue every `slowRetryInterval` for the rest of the
+    /// recording — a mic that comes back after a minute is still recorded.
     private static let maxRecoveryAttempts = 5
+    /// From this attempt on, recovery moves to the system default input when
+    /// the requested device keeps failing.
+    private static let fallbackFromAttempt = 3
+    private static let slowRetryInterval: TimeInterval = 30
 
-    /// When the engine was last built. Starting an engine (and setting the
-    /// input AU's CurrentDevice) itself posts a configuration change, so
-    /// changes arriving right after a build are our own doing and must be
-    /// ignored — otherwise the observer feeds itself in a loop.
-    private var lastEngineBuildAt: Date = .distantPast
+    /// When the device was last (re)started; device notifications right
+    /// after a start are our own doing and must not trigger a rebuild.
+    private var lastDeviceStartAt: Date = .distantPast
     private static let buildSettleWindow: TimeInterval = 3
-    /// True between `suspendCapture` and `resumeCapture`, so an engine rebuilt
-    /// while the recording is paused is paused too rather than quietly
-    /// resuming the mic.
+    /// True between `suspendCapture` and `resumeCapture`, so a device rebuilt
+    /// while the recording is paused stays paused.
     private var isSuspended = false
 
-    /// Timestamp of the most recent buffer delivered from the audio tap.
-    /// `nil` until the first buffer arrives. Safe to call from any isolation.
+    /// Timestamp of the most recent buffer delivered from the IOProc.
+    /// `nil` until the first buffer of this capture arrives.
     nonisolated var lastBufferTimestamp: Date? {
         lastBufferAt.withLock { $0 }
     }
 
     /// Start capturing microphone audio, returning an AsyncStream of tagged
     /// buffers. If `deviceUID` is nil, falls back to the persisted user
-    /// preference (`audio.preferredInputDeviceUID`) so the same Yeti / built-
-    /// in choice survives launches and unplugs.
+    /// preference (`audio.preferredInputDeviceUID`), then the system default.
     func startCapture(deviceUID: String? = nil) throws -> AsyncStream<TaggedAudioBuffer> {
         guard !isCapturing else {
             throw MicCaptureError.alreadyCapturing
         }
 
-        // Tell any other AVAudioEngine in the process (e.g. the Settings
-        // mic-level monitor) to release the input device. Two engines tapping
-        // the same input deliver silence to whichever started second on macOS.
+        // Tell the Settings mic-level monitor to release the input device.
         MicCaptureGate.set(true)
         NotificationCenter.default.post(name: .geMicCaptureWillStart, object: nil)
         // Brief yield so observers process the notification before we claim the device.
@@ -66,9 +95,13 @@ actor MicrophoneCaptureService {
 
         self.requestedDeviceUID = deviceUID
         self.captureStartUptime = ProcessInfo.processInfo.systemUptime
-        self.recoveryAttempts = 0
+        self.recovery = RecoveryState()
         self.isSuspended = false
         delivered.withLock { $0 = 0 }
+        // A stale timestamp from the previous recording made the watchdog
+        // report "no mic buffer for 147733s" and rebuild 5 s into every
+        // recording (2026-11-05).
+        lastBufferAt.withLock { $0 = nil }
 
         let stream = AsyncStream<TaggedAudioBuffer> { continuation in
             self.continuation = continuation
@@ -78,223 +111,113 @@ actor MicrophoneCaptureService {
             }
         }
 
-        let engine = try buildEngine()
-        self.audioEngine = engine
+        do {
+            try startDevice(useSystemDefault: false)
+        } catch {
+            continuation?.finish()
+            continuation = nil
+            MicCaptureGate.set(false)
+            throw error
+        }
         self.isCapturing = true
-        observeConfigurationChanges(on: engine)
 
         LogManager.send("Microphone capture started", category: .audio)
         return stream
     }
 
-    /// Builds the engine, installs the tap into the *existing* continuation,
-    /// and starts it. Shared by `startCapture` and recovery so a rebuilt
-    /// engine is configured identically to the original.
-    private func buildEngine() throws -> AVAudioEngine {
-        let engine = AVAudioEngine()
+    // MARK: - Device lifecycle
 
-        let resolvedUID = requestedDeviceUID
-            ?? UserDefaults.standard.string(forKey: AudioSessionManager.preferredUIDKey)
+    /// Resolves the device, creates the IOProc into the *existing*
+    /// continuation, and starts it (unless suspended). Shared by
+    /// `startCapture`, recovery and device switching so every rebuild is
+    /// configured identically.
+    private func startDevice(useSystemDefault: Bool) throws {
+        let resolvedUID = useSystemDefault
+            ? nil
+            : (requestedDeviceUID ?? UserDefaults.standard.string(forKey: AudioSessionManager.preferredUIDKey))
+
+        var chosen: AudioDeviceID?
         if let resolvedUID, !resolvedUID.isEmpty {
-            // Skip the AudioUnitSetProperty call when the preferred UID is
-            // already the system default input. Setting CurrentDevice on the
-            // input AU triggers an AU re-init that disrupts any other tap
-            // (e.g. Settings level monitor) on the same device, leading to
-            // silent buffers — the very bug v0.9.59 introduced. If our
-            // preference matches what AVAudioEngine would pick anyway, leave
-            // the AU alone.
-            if let defaultUID = Self.currentDefaultInputDeviceUID(), defaultUID == resolvedUID {
-                LogManager.send("Mic capture: preferred device matches system default (\(resolvedUID)) — using engine default path", category: .audio)
+            chosen = MicDeviceQuery.deviceID(forUID: resolvedUID)
+            if chosen != nil {
+                LogManager.send("Mic capture using device UID \(resolvedUID)", category: .audio)
             } else {
-                let applied = setInputDevice(uid: resolvedUID, on: engine)
-                if applied {
-                    LogManager.send("Mic capture using preferred device UID \(resolvedUID)", category: .audio)
-                } else {
-                    LogManager.send("Preferred mic device \(resolvedUID) not available — falling back to system default", category: .audio, level: .warning)
-                }
+                LogManager.send("Mic device \(resolvedUID) not available — using the system default input", category: .audio, level: .warning)
             }
         }
-
-        let inputNode = engine.inputNode
-        // Defensive: explicitly enable IO on the input bus. AVAudioEngine is
-        // supposed to do this when you install a tap, but in some macOS
-        // states (e.g. after the app's TCC record was just changed, or after
-        // another engine in the same process disabled it) the bus is left
-        // disabled and every buffer comes through as silence.
-        Self.forceEnableInputIO(on: engine)
-
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-
-        guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+        let followsDefault = chosen == nil
+        guard let device = chosen ?? MicDeviceQuery.defaultInputDevice() else {
             throw MicCaptureError.noInputDevice
         }
+        guard let input = MicDeviceQuery.inputFormat(of: device) else {
+            throw MicCaptureError.unsupportedFormat(AudioDeviceInfo.name(of: device) ?? "device \(device)")
+        }
 
-        // Log the actual input device name + mute/volume so silent recordings
-        // are diagnosable. Yeti's hardware mute, input volume at 0, or "Mute"
-        // pressed in System Settings → Sound all produce zero-amplitude
-        // buffers without any obvious failure mode.
-        let probe = Self.probeInputDevice(engine: engine)
+        // Name + mute/volume so silent recordings are diagnosable: Yeti's
+        // hardware mute or an input volume of 0 deliver zero-amplitude
+        // buffers without any other sign of failure.
+        let probe = Self.probeInputDevice(device)
         LogManager.send(
-            "Mic device: \(probe.name ?? "unknown") · volume \(probe.volumeDescription) · \(probe.muteDescription)",
+            "Mic device: \(probe.name ?? "unknown") · \(Int(input.sampleRate)) Hz \(input.channels)ch · volume \(probe.volumeDescription) · \(probe.muteDescription)",
             category: .audio,
             level: probe.isLikelySilent ? .warning : .info
         )
 
-        let startTime = self.captureStartUptime
-        let cont = self.continuation
-        let lastBuffer = self.lastBufferAt
-        let deliveredCount = self.delivered
-        // A rebuilt engine continues the same capture, so the count carries on.
-
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: bufferSize,
-            format: inputFormat
-        ) { buffer, _ in
-            let elapsed = ProcessInfo.processInfo.systemUptime - startTime
-            let tagged = TaggedAudioBuffer(
-                buffer: buffer,
-                source: .microphone,
-                timestamp: elapsed
-            )
-            lastBuffer.withLock { $0 = Date() }
-            deliveredCount.withLock { $0 += 1 }
-            cont?.yield(tagged)
+        guard let accumulator = MicChunkAccumulator(
+            sampleRate: input.sampleRate,
+            startUptime: captureStartUptime,
+            continuation: continuation,
+            lastBufferAt: lastBufferAt,
+            delivered: delivered
+        ) else {
+            throw MicCaptureError.unsupportedFormat(probe.name ?? "device \(device)")
         }
 
-        engine.prepare()
-        try engine.start()
-        lastEngineBuildAt = Date()
-        return engine
+        var procID: AudioDeviceIOProcID?
+        let createStatus = AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) { _, inInputData, _, _, _ in
+            accumulator.consume(inInputData)
+        }
+        guard createStatus == noErr, let procID else {
+            throw MicCaptureError.ioProcFailed(createStatus)
+        }
+        if !isSuspended {
+            let startStatus = AudioDeviceStart(device, procID)
+            guard startStatus == noErr else {
+                AudioDeviceDestroyIOProcID(device, procID)
+                throw MicCaptureError.deviceStartFailed(startStatus)
+            }
+        }
+
+        self.deviceID = device
+        self.ioProcID = procID
+        self.accumulator = accumulator
+        self.lastDeviceStartAt = Date()
+        observeDevice(device, followsDefault: followsDefault)
     }
 
-    enum RecoveryOutcome {
-        /// Nothing was wrong, or it is too soon to try again.
-        case notNeeded
-        case recovered
-        /// Tried and could not rebuild, or the attempt budget is spent.
-        case failed
+    /// Stops and destroys the IOProc and flushes the partial chunk. After
+    /// `AudioDeviceDestroyIOProcID` returns the block is never called again,
+    /// so the flush cannot race the audio thread.
+    private func tearDownDevice() {
+        deviceListeners.removeAll()
+        defaultDeviceListener = nil
+        if let ioProcID, deviceID != kAudioObjectUnknown {
+            AudioDeviceStop(deviceID, ioProcID)
+            AudioDeviceDestroyIOProcID(deviceID, ioProcID)
+        }
+        accumulator?.flush()
+        accumulator = nil
+        ioProcID = nil
+        deviceID = kAudioObjectUnknown
     }
 
-    /// Rebuilds only when the tap has genuinely stopped delivering. A
-    /// configuration change on its own is not a fault — the device format can
-    /// change while audio keeps flowing, and the engine we just started emits
-    /// one as a matter of course.
-    ///
-    /// The single entry point for both triggers (the configuration-change
-    /// observer and the watchdog), so the stall threshold, settle window, and
-    /// retry cadence are defined once, here, next to the attempt budget.
+    /// Tears down and starts again, feeding the same continuation so
+    /// consumers never see the interruption.
     @discardableResult
-    func recoverIfStalled(reason: String) -> RecoveryOutcome {
-        guard isCapturing else { return .notNeeded }
-        guard Self.shouldRecoverOnConfigChange(
-            now: Date(),
-            lastEngineBuildAt: lastEngineBuildAt,
-            lastBufferAt: lastBufferTimestamp
-        ) else { return .notNeeded }
-        guard recoveryAttempts < Self.maxRecoveryAttempts else { return .failed }
-        return recoverCapture(reason: reason) ? .recovered : .failed
-    }
-
-    /// Whether a configuration-change notification warrants rebuilding.
-    ///
-    /// Pure so the two ways this can go wrong are covered by tests: rebuilding
-    /// in response to our own build (an infinite loop — observed 2026-08-05,
-    /// five rebuilds in under a second) and rebuilding while audio is still
-    /// flowing (a needless gap in the recording).
-    static func shouldRecoverOnConfigChange(
-        now: Date,
-        lastEngineBuildAt: Date,
-        lastBufferAt: Date?,
-        settleWindow: TimeInterval = buildSettleWindow,
-        bufferStaleAfter: TimeInterval = 3
-    ) -> Bool {
-        guard now.timeIntervalSince(lastEngineBuildAt) >= settleWindow else { return false }
-        guard let lastBufferAt else { return true }   // never delivered — rebuild
-        return now.timeIntervalSince(lastBufferAt) >= bufferStaleAfter
-    }
-
-    /// macOS posts this when the input hardware or its format changes under
-    /// the engine — which is what happens when another app (Teams, Zoom,
-    /// Discord) claims the input device moments after we started. The engine
-    /// stops and the tap is torn down; without reinstalling, buffers simply
-    /// never resume and the recording captures only the far end.
-    private func observeConfigurationChanges(on engine: AVAudioEngine) {
-        if let configChangeObserver {
-            NotificationCenter.default.removeObserver(configChangeObserver)
-        }
-        configChangeObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            Task { await self.recoverIfStalled(reason: "engine configuration changed") }
-        }
-    }
-
-    /// Rebuilds the engine and tap, feeding the same continuation so consumers
-    /// never see the interruption. Returns true when capture was restarted.
-    @discardableResult
-    func recoverCapture(reason: String) -> Bool {
-        guard isCapturing else { return false }
-        guard recoveryAttempts < Self.maxRecoveryAttempts else {
-            LogManager.send(
-                "Mic capture not recovered (\(reason)) — gave up after \(Self.maxRecoveryAttempts) attempts",
-                category: .audio,
-                level: .warning
-            )
-            return false
-        }
-        recoveryAttempts += 1
-        return rebuildEngine(
-            success: "Mic capture recovered (\(reason)) — attempt \(recoveryAttempts)",
-            failure: "Mic capture recovery failed (\(reason))"
-        )
-    }
-
-    /// Move a live capture to another microphone. The call app this recording
-    /// follows changed its input — Teams opens the built-in mic and moves to
-    /// the chosen one a few seconds later, and the 10 s auto-start debounce
-    /// lands inside that window — so the recording moves with it. Same
-    /// continuation and timeline; consumers see a format change at most.
-    /// Returns false when nothing needed doing or the rebuild failed.
-    @discardableResult
-    func switchDevice(to uid: String, reason: String) -> Bool {
-        guard isCapturing else { return false }
-        guard uid != requestedDeviceUID else { return false }
-        let previous = requestedDeviceUID
-        requestedDeviceUID = uid
-        let switched = rebuildEngine(
-            success: "Mic capture moved to \(uid) (\(reason))",
-            failure: "Mic capture could not move to \(uid) (\(reason))"
-        )
-        if !switched {
-            // Stay on the device that was delivering rather than one that
-            // refused to start; the next rebuild would otherwise retry it.
-            requestedDeviceUID = previous
-            rebuildEngine(
-                success: "Mic capture back on \(previous ?? "the default device")",
-                failure: "Mic capture could not return to \(previous ?? "the default device")"
-            )
-        }
-        return switched
-    }
-
-    /// Tears down the current engine and builds a fresh one against
-    /// `requestedDeviceUID`, feeding the same continuation. Shared by recovery
-    /// and device switching so both rebuild identically.
-    @discardableResult
-    private func rebuildEngine(success: String, failure: String) -> Bool {
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
-        audioEngine = nil
-
+    private func rebuildDevice(useSystemDefault: Bool, success: String, failure: String) -> Bool {
+        tearDownDevice()
         do {
-            let engine = try buildEngine()
-            audioEngine = engine
-            observeConfigurationChanges(on: engine)
-            if isSuspended { engine.pause() }
+            try startDevice(useSystemDefault: useSystemDefault)
             LogManager.send(success, category: .audio)
             return true
         } catch {
@@ -303,36 +226,212 @@ actor MicrophoneCaptureService {
         }
     }
 
+    // MARK: - Device notifications
+
+    /// Rebuild when the device dies, changes rate or channel layout, or —
+    /// when no specific device was asked for — when the system default input
+    /// changes. An IOProc keeps running through a format change, so the
+    /// chunker would mislabel the audio if it were not rebuilt.
+    private func observeDevice(_ device: AudioDeviceID, followsDefault: Bool) {
+        let selectors: [(AudioObjectPropertySelector, AudioObjectPropertyScope, String)] = [
+            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, "device disappeared"),
+            (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, "sample rate changed"),
+            (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput, "channel layout changed"),
+        ]
+        for (selector, scope, reason) in selectors {
+            if let listener = MicPropertyListener(object: device, selector: selector, scope: scope, queue: listenerQueue, handler: { [weak self] in
+                Task { await self?.deviceChanged(device, reason: reason) }
+            }) {
+                deviceListeners.append(listener)
+            }
+        }
+        if followsDefault {
+            defaultDeviceListener = MicPropertyListener(
+                object: AudioObjectID(kAudioObjectSystemObject),
+                selector: kAudioHardwarePropertyDefaultInputDevice,
+                scope: kAudioObjectPropertyScopeGlobal,
+                queue: listenerQueue,
+                handler: { [weak self] in
+                    Task { await self?.defaultInputChanged() }
+                }
+            )
+        }
+    }
+
+    private func deviceChanged(_ device: AudioDeviceID, reason: String) {
+        guard isCapturing, device == deviceID else { return }
+        if !MicDeviceQuery.isAlive(device) {
+            rebuildDevice(
+                useSystemDefault: true,
+                success: "Mic capture moved to the system default input (\(reason))",
+                failure: "Mic capture could not move to the system default input (\(reason))"
+            )
+            recovery.onFallback = requestedDeviceUID != nil
+            return
+        }
+        let current = accumulator?.sampleRate
+        let now = MicDeviceQuery.inputFormat(of: device)
+        // Starting an IOProc can itself post these; only a real change counts.
+        guard let now, now.sampleRate != current else { return }
+        rebuildDevice(
+            useSystemDefault: recovery.onFallback,
+            success: "Mic capture restarted at \(Int(now.sampleRate)) Hz (\(reason))",
+            failure: "Mic capture could not restart (\(reason))"
+        )
+    }
+
+    private func defaultInputChanged() {
+        guard isCapturing, defaultDeviceListener != nil,
+              let newDefault = MicDeviceQuery.defaultInputDevice(), newDefault != deviceID else { return }
+        rebuildDevice(
+            useSystemDefault: true,
+            success: "Mic capture followed the system default input to \(AudioDeviceInfo.name(of: newDefault) ?? "device \(newDefault)")",
+            failure: "Mic capture could not follow the system default input"
+        )
+    }
+
+    // MARK: - Recovery
+
+    enum RecoveryOutcome {
+        /// Nothing was wrong, or it is too soon to try again.
+        case notNeeded
+        case recovered
+        /// Tried and could not restart, or the fast attempt budget is spent.
+        case failed
+    }
+
+    /// Restarts only when the IOProc has genuinely stopped delivering. The
+    /// single entry point for the watchdog, so the stall threshold, settle
+    /// window and retry cadence are defined once, next to the attempt budget.
+    @discardableResult
+    func recoverIfStalled(reason: String) -> RecoveryOutcome {
+        guard isCapturing, !isSuspended else { return .notNeeded }
+        guard Self.shouldRestartStalledCapture(
+            now: Date(),
+            lastDeviceStartAt: lastDeviceStartAt,
+            lastBufferAt: lastBufferTimestamp
+        ) else { return .notNeeded }
+        if recovery.attempts >= Self.maxRecoveryAttempts {
+            // Budget spent: the user has been told. Keep trying slowly.
+            guard Date().timeIntervalSince(recovery.lastAt) >= Self.slowRetryInterval else { return .failed }
+        }
+        return recoverCapture(reason: reason) ? .recovered : .failed
+    }
+
+    /// Whether a stall warrants rebuilding.
+    ///
+    /// Pure so the two ways this can go wrong are covered by tests: rebuilding
+    /// in response to our own start (an infinite loop — observed 2026-08-05,
+    /// five rebuilds in under a second) and rebuilding while audio is still
+    /// flowing (a needless gap in the recording).
+    static func shouldRestartStalledCapture(
+        now: Date,
+        lastDeviceStartAt: Date,
+        lastBufferAt: Date?,
+        settleWindow: TimeInterval = buildSettleWindow,
+        bufferStaleAfter: TimeInterval = 3
+    ) -> Bool {
+        guard now.timeIntervalSince(lastDeviceStartAt) >= settleWindow else { return false }
+        guard let lastBufferAt else { return true }   // never delivered — rebuild
+        return now.timeIntervalSince(lastBufferAt) >= bufferStaleAfter
+    }
+
+    /// Which device a recovery attempt should use. The requested device gets
+    /// the first attempts; after that, alternate with the system default so
+    /// a mic that never delivers still leaves the user's voice on record,
+    /// and a requested mic that comes back is picked up again.
+    static func recoveryUsesSystemDefault(attempt: Int, hasRequestedDevice: Bool) -> Bool {
+        guard hasRequestedDevice, attempt >= fallbackFromAttempt else { return false }
+        return (attempt - fallbackFromAttempt) % 2 == 0
+    }
+
+    /// Rebuilds the device and IOProc, feeding the same continuation.
+    /// Returns true when capture was restarted — not that audio flows; the
+    /// watchdog judges that from `lastBufferTimestamp`.
+    @discardableResult
+    private func recoverCapture(reason: String) -> Bool {
+        guard isCapturing else { return false }
+        recovery.attempts += 1
+        recovery.lastAt = Date()
+        let hasRequested = requestedDeviceUID != nil
+            || UserDefaults.standard.string(forKey: AudioSessionManager.preferredUIDKey) != nil
+        let useDefault = Self.recoveryUsesSystemDefault(attempt: recovery.attempts, hasRequestedDevice: hasRequested)
+        let target = useDefault ? "the system default input" : "the same device"
+        let restarted = rebuildDevice(
+            useSystemDefault: useDefault,
+            success: "Mic capture restarted on \(target) (\(reason)) — attempt \(recovery.attempts)",
+            failure: "Mic capture restart on \(target) failed (\(reason)) — attempt \(recovery.attempts)"
+        )
+        if restarted { recovery.onFallback = useDefault }
+        return restarted
+    }
+
+    /// Move a live capture to another microphone. The call app this recording
+    /// follows changed its input — Teams opens the built-in mic and moves to
+    /// the chosen one a few seconds later — so the recording moves with it.
+    /// Same continuation and timeline. Returns false when nothing needed
+    /// doing or the switch failed.
+    @discardableResult
+    func switchDevice(to uid: String, reason: String) -> Bool {
+        guard isCapturing else { return false }
+        guard uid != requestedDeviceUID || recovery.onFallback else { return false }
+        let previous = requestedDeviceUID
+        let wasOnFallback = recovery.onFallback
+        requestedDeviceUID = uid
+        recovery.onFallback = false
+        recovery.attempts = 0
+        let switched = rebuildDevice(
+            useSystemDefault: false,
+            success: "Mic capture moved to \(uid) (\(reason))",
+            failure: "Mic capture could not move to \(uid) (\(reason))"
+        )
+        if !switched {
+            // Stay on the device that was delivering rather than one that
+            // refused to start.
+            requestedDeviceUID = previous
+            recovery.onFallback = wasOnFallback
+            rebuildDevice(
+                useSystemDefault: wasOnFallback,
+                success: "Mic capture back on \(previous ?? "the default device")",
+                failure: "Mic capture could not return to \(previous ?? "the default device")"
+            )
+        }
+        return switched
+    }
+
     /// Cleared by the watchdog once buffers are flowing again, so a later
     /// unrelated stall gets a fresh budget.
     func noteHealthy() {
-        recoveryAttempts = 0
+        if recovery.attempts > 0 {
+            let name = AudioDeviceInfo.name(of: deviceID) ?? "device \(deviceID)"
+            LogManager.send("Mic audio flowing again from \(name) after \(recovery.attempts) restart(s)", category: .audio)
+        }
+        recovery.attempts = 0
     }
 
     func suspendCapture() {
         guard isCapturing else { return }
         isSuspended = true
-        audioEngine?.pause()
+        if let ioProcID, deviceID != kAudioObjectUnknown {
+            AudioDeviceStop(deviceID, ioProcID)
+        }
+        accumulator?.flush()
         LogManager.send("Microphone capture suspended", category: .audio)
     }
 
     func resumeCapture() {
-        guard isCapturing, let engine = audioEngine else { return }
+        guard isCapturing else { return }
         isSuspended = false
-        try? engine.start()
+        if let ioProcID, deviceID != kAudioObjectUnknown {
+            AudioDeviceStart(deviceID, ioProcID)
+            lastDeviceStartAt = Date()
+        }
         LogManager.send("Microphone capture resumed", category: .audio)
     }
 
     func stopCapture() {
         guard isCapturing else { return }
-
-        if let configChangeObserver {
-            NotificationCenter.default.removeObserver(configChangeObserver)
-            self.configChangeObserver = nil
-        }
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
-        audioEngine = nil
+        tearDownDevice()
         continuation?.finish()
         continuation = nil
         isCapturing = false
@@ -341,51 +440,11 @@ actor MicrophoneCaptureService {
         LogManager.send("Microphone capture stopped", category: .audio)
     }
 
-    nonisolated private static func currentDefaultInputDeviceUID() -> String? {
-        var deviceID: AudioDeviceID = 0
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        guard AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &addr, 0, nil, &size, &deviceID
-        ) == noErr, deviceID != 0 else { return nil }
-
-        var uidAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyDeviceUID,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var uid: Unmanaged<CFString>?
-        var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(deviceID, &uidAddr, 0, nil, &uidSize, &uid) == noErr,
-              let cf = uid?.takeRetainedValue() else { return nil }
-        return cf as String
-    }
-
-    nonisolated private static func forceEnableInputIO(on engine: AVAudioEngine) {
-        guard let unit = engine.inputNode.audioUnit else { return }
-        var enable: UInt32 = 1
-        AudioUnitSetProperty(
-            unit,
-            kAudioOutputUnitProperty_EnableIO,
-            kAudioUnitScope_Input,
-            1,  // input bus
-            &enable,
-            UInt32(MemoryLayout<UInt32>.size)
-        )
-    }
-
     var capturing: Bool {
         isCapturing
     }
 
-    private func emitBuffer(_ buffer: TaggedAudioBuffer) {
-        continuation?.yield(buffer)
-    }
+    // MARK: - Device probe
 
     struct DeviceProbe {
         var name: String?
@@ -408,36 +467,10 @@ actor MicrophoneCaptureService {
         }
     }
 
-    nonisolated private static func probeInputDevice(engine: AVAudioEngine) -> DeviceProbe {
+    nonisolated private static func probeInputDevice(_ deviceID: AudioDeviceID) -> DeviceProbe {
         var probe = DeviceProbe()
-        guard let unit = engine.inputNode.audioUnit else { return probe }
+        probe.name = AudioDeviceInfo.name(of: deviceID)
 
-        var deviceID: AudioDeviceID = 0
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let getStatus = AudioUnitGetProperty(
-            unit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &deviceID,
-            &size
-        )
-        guard getStatus == noErr, deviceID != 0 else { return probe }
-
-        // Name
-        var nameAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyDeviceNameCFString,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var name: Unmanaged<CFString>?
-        var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        if AudioObjectGetPropertyData(deviceID, &nameAddr, 0, nil, &nameSize, &name) == noErr,
-           let cfName = name?.takeRetainedValue() {
-            probe.name = cfName as String
-        }
-
-        // Mute (input scope, master element)
         var muteAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeInput,
@@ -449,7 +482,7 @@ actor MicrophoneCaptureService {
             probe.isMuted = muteVal != 0
         }
 
-        // Volume — try master element first, then channel 1.
+        // Volume — try the main element first, then channel 1.
         var volAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
             mScope: kAudioDevicePropertyScopeInput,
@@ -467,51 +500,259 @@ actor MicrophoneCaptureService {
         }
         return probe
     }
+}
 
-    @discardableResult
-    private nonisolated func setInputDevice(uid: String, on engine: AVAudioEngine) -> Bool {
-        var deviceID: AudioDeviceID = 0
-        var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+// MARK: - Chunking
+
+/// Turns IOProc callbacks (device-native interleaved Float32, any channel
+/// count, a few hundred frames each) into mono Float32 buffers of ~100 ms at
+/// the device rate. Touched only on the Core Audio I/O thread, except
+/// `flush`, which runs after the IOProc is stopped and destroyed.
+final class MicChunkAccumulator: @unchecked Sendable {
+    let sampleRate: Double
+    private let format: AVAudioFormat
+    private let chunkFrames: AVAudioFrameCount
+    private let startUptime: Double
+    private let continuation: AsyncStream<TaggedAudioBuffer>.Continuation?
+    private let lastBufferAt: OSAllocatedUnfairLock<Date?>
+    private let delivered: OSAllocatedUnfairLock<Int>
+    private var current: AVAudioPCMBuffer?
+    /// Stereo mix target, allocated once so the I/O thread never mallocs.
+    private var scratch = [Float](repeating: 0, count: 8192)
+    /// The next chunk's buffer, allocated off the I/O thread after each emit.
+    private struct Spare: @unchecked Sendable { var buffer: AVAudioPCMBuffer? }
+    private let spare = OSAllocatedUnfairLock<Spare>(initialState: Spare())
+    private static let spareQueue = DispatchQueue(label: "com.greyeminence.mic.spare-buffer", qos: .userInitiated)
+
+    init?(
+        sampleRate: Double,
+        startUptime: Double,
+        continuation: AsyncStream<TaggedAudioBuffer>.Continuation?,
+        lastBufferAt: OSAllocatedUnfairLock<Date?>,
+        delivered: OSAllocatedUnfairLock<Int>
+    ) {
+        guard sampleRate > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
+        else { return nil }
+        self.sampleRate = sampleRate
+        self.format = format
+        self.chunkFrames = AVAudioFrameCount(max(sampleRate / 10, 256))
+        self.startUptime = startUptime
+        self.continuation = continuation
+        self.lastBufferAt = lastBufferAt
+        self.delivered = delivered
+    }
+
+    /// Mixes the first stream's channels (at most two — a stereo mic carries
+    /// the same voice on both) down to mono and appends it to the chunk.
+    func consume(_ input: UnsafePointer<AudioBufferList>) {
+        let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+        guard let first = list.first(where: { $0.mNumberChannels > 0 && $0.mData != nil }),
+              let raw = first.mData else { return }
+        let channels = Int(first.mNumberChannels)
+        let frames = Int(first.mDataByteSize) / (MemoryLayout<Float>.size * channels)
+        guard frames > 0 else { return }
+        let source = raw.assumingMemoryBound(to: Float.self)
+        if channels == 1 {
+            append(source, count: frames)
+        } else if frames <= scratch.count {
+            scratch.withUnsafeMutableBufferPointer { mono in
+                Self.mix(source: source, frames: frames, channels: channels, into: mono.baseAddress!)
+                append(UnsafePointer(mono.baseAddress!), count: frames)
+            }
+        } else {
+            Self.mixToMono(source: source, frames: frames, channels: channels) { mono, count in
+                self.append(mono, count: count)
+            }
+        }
+    }
+
+    /// Averages the first two channels of interleaved `source` into `mono`.
+    private static func mix(source: UnsafePointer<Float>, frames: Int, channels: Int, into mono: UnsafeMutablePointer<Float>) {
+        let used = min(channels, 2)
+        let scale = 1 / Float(used)
+        for f in 0..<frames {
+            var sum: Float = 0
+            for c in 0..<used { sum += source[f * channels + c] }
+            mono[f] = sum * scale
+        }
+    }
+
+    /// Pure: interleaved `channels`-wide samples → mono (average of the first
+    /// two channels). Hands the result over in one call.
+    static func mixToMono(
+        source: UnsafePointer<Float>,
+        frames: Int,
+        channels: Int,
+        into body: (UnsafePointer<Float>, Int) -> Void
+    ) {
+        if channels == 1 {
+            body(source, frames)
+            return
+        }
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: frames) { mono in
+            mix(source: source, frames: frames, channels: channels, into: mono.baseAddress!)
+            body(UnsafePointer(mono.baseAddress!), frames)
+        }
+    }
+
+    private func append(_ samples: UnsafePointer<Float>, count: Int) {
+        var offset = 0
+        while offset < count {
+            if current == nil {
+                let ready = spare.withLock { spare in
+                    defer { spare = Spare() }
+                    return spare
+                }
+                current = ready.buffer ?? AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkFrames)
+                current?.frameLength = 0
+            }
+            guard let buffer = current, let dst = buffer.floatChannelData?[0] else { return }
+            let filled = Int(buffer.frameLength)
+            let take = min(Int(buffer.frameCapacity) - filled, count - offset)
+            (dst + filled).update(from: samples + offset, count: take)
+            buffer.frameLength += AVAudioFrameCount(take)
+            offset += take
+            if buffer.frameLength == buffer.frameCapacity {
+                emit(buffer)
+                current = nil
+                prepareNextChunk()
+            }
+        }
+    }
+
+    private func prepareNextChunk() {
+        let format = self.format, frames = chunkFrames, spare = self.spare
+        Self.spareQueue.async {
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+            spare.withLock { $0.buffer = buffer }
+        }
+    }
+
+    /// Hands over a partial chunk — on suspend, rebuild and stop.
+    func flush() {
+        if let buffer = current, buffer.frameLength > 0 {
+            emit(buffer)
+        }
+        current = nil
+    }
+
+    private func emit(_ buffer: AVAudioPCMBuffer) {
+        let elapsed = ProcessInfo.processInfo.systemUptime - startUptime
+        lastBufferAt.withLock { $0 = Date() }
+        delivered.withLock { $0 += 1 }
+        continuation?.yield(TaggedAudioBuffer(buffer: buffer, source: .microphone, timestamp: elapsed))
+    }
+}
+
+// MARK: - Core Audio helpers
+
+/// A registered `AudioObjectAddPropertyListenerBlock`, removed on deinit.
+final class MicPropertyListener: @unchecked Sendable {
+    private let object: AudioObjectID
+    private var address: AudioObjectPropertyAddress
+    private let queue: DispatchQueue
+    private let block: AudioObjectPropertyListenerBlock
+
+    init?(object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope, queue: DispatchQueue, handler: @escaping @Sendable () -> Void) {
+        self.object = object
+        self.address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        self.queue = queue
+        self.block = { _, _ in handler() }
+        guard AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr else { return nil }
+    }
+
+    deinit {
+        AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+    }
+}
+
+enum MicDeviceQuery {
+    struct InputFormat: Equatable {
+        let sampleRate: Double
+        let channels: Int
+    }
+
+    static func deviceID(forUID uid: String) -> AudioDeviceID? {
+        guard let deviceID = AudioDeviceInfo.deviceID(forUID: uid), inputChannels(of: deviceID) > 0 else { return nil }
+        return deviceID
+    }
+
+    static func defaultInputDevice() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
+        var deviceID: AudioDeviceID = kAudioObjectUnknown
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID) == noErr,
+              deviceID != kAudioObjectUnknown else { return nil }
+        return deviceID
+    }
 
-        var uidCF = uid as CFString
-        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            UInt32(MemoryLayout<CFString>.size),
-            &uidCF,
-            &dataSize,
-            &deviceID
+    static func isAlive(_ deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
         )
+        var alive: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &alive) == noErr else { return false }
+        return alive != 0
+    }
 
-        guard status == noErr, deviceID != 0, deviceID != kAudioObjectUnknown else { return false }
-
-        var inputDeviceID = deviceID
-        let setStatus = AudioUnitSetProperty(
-            engine.inputNode.audioUnit!,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &inputDeviceID,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
+    static func inputChannels(of deviceID: AudioDeviceID) -> Int {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
         )
-        return setStatus == noErr
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, raw) == noErr else { return 0 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    /// The device's input rate and channel count, provided its first input
+    /// stream delivers linear-PCM Float32 to an IOProc — true of every
+    /// microphone seen so far; anything else is refused rather than misread.
+    static func inputFormat(of deviceID: AudioDeviceID) -> InputFormat? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamFormat,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var asbd = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &asbd) == noErr,
+              asbd.mFormatID == kAudioFormatLinearPCM,
+              asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+              asbd.mBitsPerChannel == 32,
+              asbd.mSampleRate > 0,
+              asbd.mChannelsPerFrame > 0 else { return nil }
+        return InputFormat(sampleRate: asbd.mSampleRate, channels: Int(asbd.mChannelsPerFrame))
     }
 }
 
 enum MicCaptureError: Error, LocalizedError {
     case alreadyCapturing
     case noInputDevice
+    case unsupportedFormat(String)
+    case ioProcFailed(OSStatus)
+    case deviceStartFailed(OSStatus)
 
     var errorDescription: String? {
         switch self {
         case .alreadyCapturing: "Microphone capture is already active"
         case .noInputDevice: "No microphone input device available"
+        case .unsupportedFormat(let name): "\(name) does not deliver a format the recorder can read"
+        case .ioProcFailed(let status): "Could not attach to the microphone (\(status))"
+        case .deviceStartFailed(let status): "Could not start the microphone (\(status))"
         }
     }
 }

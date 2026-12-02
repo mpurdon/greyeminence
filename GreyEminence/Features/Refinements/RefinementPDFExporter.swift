@@ -71,7 +71,11 @@ enum RefinementPDFExporter {
     private static func specBlocks(_ spec: RefinementReportContent.Spec, spacingBefore: CGFloat) -> [RefinementBlock] {
         let whole = RefinementBlock(id: 10_000, spacingBefore: spacingBefore, view: AnyView(RefinementSpecCard(spec: spec)))
         if measure(whole.view).height <= contentHeight { return [whole] }
-        return RefinementSpecCard.Part.allCases.enumerated().map { index, part in
+        let parts = RefinementSpecCard.Part.allCases.filter { part in
+            if case .list(let list) = part { return spec.shows(list) }
+            return true
+        }
+        return parts.enumerated().map { index, part in
             RefinementBlock(
                 id: 10_001 + index,
                 spacingBefore: index == 0 ? spacingBefore : 8,

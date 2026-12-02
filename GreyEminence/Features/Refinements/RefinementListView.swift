@@ -9,8 +9,23 @@ struct RefinementListView: View {
     var onOpenMeeting: (Meeting) -> Void
 
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Meeting.date, order: .reverse) private var meetings: [Meeting]
+    @Query private var meetings: [Meeting]
     @Query private var contacts: [Contact]
+
+    init(selectedTopic: Binding<RefinementTopic?>, onOpenMeeting: @escaping (Meeting) -> Void) {
+        _selectedTopic = selectedTopic
+        self.onOpenMeeting = onOpenMeeting
+        // Only meetings that could be candidates, rather than every meeting
+        // in the store: fetching all of them was a third of the time spent
+        // opening this list. A superset of `Meeting.isRefinementCandidate`
+        // (which also drops interviews and is still applied in `body`), so
+        // it can only ever skip meetings that rule would reject anyway.
+        let threshold = Meeting.refinementThreshold
+        let candidates = #Predicate<Meeting> { meeting in
+            meeting.refinementOverride == true || (meeting.refinementLikelihood ?? 0) >= threshold
+        }
+        _meetings = Query(filter: candidates, sort: \Meeting.date, order: .reverse)
+    }
 
     private var backfill: RefinementBackfill { .shared }
     private var store: RefinementReportStore { .shared }
@@ -343,7 +358,7 @@ private struct RefinementRow: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             HStack(spacing: 6) {
-                RefinementSpeakerDots(voices: RefinementSpeakers.voices(for: meeting))
+                RefinementSpeakerDots(meeting: meeting)
                 Spacer(minLength: 4)
                 if meeting.refinementOverride == true {
                     Text("Added by you")
@@ -405,7 +420,7 @@ private struct RefinementMeetingHeader: View {
                 Text(meeting.date.formatted(date: .abbreviated, time: .shortened))
                 Text("·")
                 Text(meeting.formattedDuration)
-                RefinementSpeakerDots(voices: RefinementSpeakers.voices(for: meeting))
+                RefinementSpeakerDots(meeting: meeting)
                 Spacer(minLength: 4)
                 if meeting.refinementOverride == true {
                     Text("Added by you")
@@ -434,7 +449,10 @@ private struct RefinementMeetingHeader: View {
 
 /// Initials for the people who actually talked, biggest share first.
 private struct RefinementSpeakerDots: View {
-    let voices: [RefinementSpeakers.Voice]
+    let meeting: Meeting
+    /// Filled in the background: tallying a transcript's words is too slow
+    /// to do while the list is being drawn.
+    @State private var voices: [RefinementSpeakers.Voice] = []
 
     var body: some View {
         let shown = voices.prefix(RefinementSpeakers.maxShown)
@@ -457,6 +475,11 @@ private struct RefinementSpeakerDots: View {
                     .help(voices.dropFirst(shown.count).map(\.name).joined(separator: ", "))
             }
         }
+        // Reserve the dots' height so the row doesn't jump when they arrive.
+        .frame(minHeight: 18)
+        .task(id: meeting.id) {
+            voices = await RefinementSpeakers.voices(for: meeting)
+        }
     }
 }
 
@@ -477,21 +500,41 @@ enum RefinementSpeakers {
     nonisolated static let minimumShare = 0.05
     static let maxShown = 5
 
-    /// Keyed by meeting and segment count: tallying walks every segment,
-    /// and a list row is drawn far more often than a transcript changes.
-    private static var cache: [String: [Voice]] = [:]
+    struct WordCount: Sendable {
+        let speaker: Speaker
+        let words: Int
+    }
 
-    static func voices(for meeting: Meeting) -> [Voice] {
-        let key = "\(meeting.id)-\(meeting.segments.count)"
-        if let cached = cache[key] { return cached }
+    /// Word counts per speaker, kept for the session. Tallying walks every
+    /// segment of a transcript — hundreds of rows to fault in per meeting —
+    /// which stalled the app for seconds when the list opened (profiled
+    /// 2026-12-02: 55% of the main thread, all of it reading
+    /// `meeting.segments`). It now runs on a context of its own in the
+    /// background, one meeting at a time. Keyed by meeting and transcription
+    /// model, so a re-transcription is tallied again.
+    private static var tallies: [String: [WordCount]] = [:]
+    private static let reader = TallyReader()
 
-        var words: [Speaker: Int] = [:]
-        for segment in meeting.segments {
-            words[segment.speaker, default: 0] += segment.text.split(whereSeparator: \.isWhitespace).count
+    /// Empty until the tally is in; the caller fills in the dots when it
+    /// returns. The mapping to names and colours is cheap and stays on the
+    /// main actor, where the attendees live.
+    static func voices(for meeting: Meeting) async -> [Voice] {
+        let id = meeting.id
+        let key = "\(id)-\(meeting.transcriptionModel ?? "")"
+        let counts: [WordCount]
+        if let cached = tallies[key] {
+            counts = cached
+        } else {
+            guard let container = meeting.modelContext?.container else { return [] }
+            counts = await reader.wordCounts(forMeeting: id, in: container)
+            tallies[key] = counts
         }
+        return voices(from: counts, attendees: meeting.attendees)
+    }
+
+    private static func voices(from counts: [WordCount], attendees: [Contact]) -> [Voice] {
         let myID = Meeting.storedMyContactID
-        let attendees = meeting.attendees
-        let voices = attributedTalkers(words.map { ($0.key, $0.value) }).map { speaker, share in
+        return attributedTalkers(counts.map { ($0.speaker, $0.words) }).map { speaker, share in
             let contact: Contact? = speaker.isMe
                 ? attendees.first { $0.id == myID }
                 : attendees.first { $0.name.caseInsensitiveCompare(speaker.displayName) == .orderedSame }
@@ -502,8 +545,34 @@ enum RefinementSpeakers {
                 share: share
             )
         }
-        cache[key] = voices
-        return voices
+    }
+
+    /// Reads one meeting's transcript at a time, off the main actor. An actor
+    /// rather than a task per row: opening the list asks for every visible
+    /// meeting at once, and a database connection per row would only contend.
+    private actor TallyReader {
+        func wordCounts(forMeeting id: UUID, in container: ModelContainer) -> [WordCount] {
+            let context = ModelContext(container)
+            var descriptor = FetchDescriptor<TranscriptSegment>(predicate: #Predicate { $0.meeting?.id == id })
+            // The speaker and the words — not the confidence, levels and
+            // original text a segment also carries.
+            descriptor.propertiesToFetch = [\.speakerData, \.text]
+            let segments = (try? context.fetch(descriptor)) ?? []
+
+            var speakers: [Data: Speaker] = [:]
+            var words: [Speaker: Int] = [:]
+            for segment in segments {
+                let speaker: Speaker
+                if let known = speakers[segment.speakerData] {
+                    speaker = known
+                } else {
+                    speaker = segment.speaker
+                    speakers[segment.speakerData] = speaker
+                }
+                words[speaker, default: 0] += segment.text.split(whereSeparator: \.isWhitespace).count
+            }
+            return words.map { WordCount(speaker: $0.key, words: $0.value) }
+        }
     }
 
     /// Named speakers at or above `minimumShare`, largest share first.

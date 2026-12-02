@@ -555,17 +555,115 @@ final class ScreenFrameTriageTests: XCTestCase {
     /// Feeds frames through the gate the way the capture loop does and
     /// returns what happened, as text.
     private func run(_ frames: [(UInt64, Bool)], gate: inout ShareFrameGate) -> [String] {
-        frames.map { hash, isPlaceholder in
+        run(frames.map { ($0, $1 ? ShareFrameGate.Verdict.placeholder : .content) }, gate: &gate)
+    }
+
+    private func run(_ frames: [(UInt64, ShareFrameGate.Verdict)], gate: inout ShareFrameGate) -> [String] {
+        frames.map { hash, verdict in
             switch gate.precheck(hash) {
-            case .stillPlaceholder: return "skip placeholder"
+            case .stillPlaceholder: return gate.stillEmpty() ? "close (still empty)" : "skip placeholder"
             case .unchanged: return "unchanged"
             case .readText:
-                switch gate.decide(hash, isPlaceholder: isPlaceholder) {
+                switch gate.decide(hash, verdict: verdict) {
                 case .placeholder(let closes): return closes ? "close" : "wait"
+                case .empty(let closes): return closes ? "close (empty)" : "drop empty"
                 case .keep(let opens): return opens ? "open+keep" : "keep"
                 }
             }
         }
+    }
+
+    // MARK: - Empty frames (nothing shared)
+
+    private static let blank: UInt64 = 0
+    private static let loading: UInt64 = 0x00FF_00FF_0000_0000
+
+    /// A pop-out that opens on "Loading content…" or blank white, then
+    /// shows the share: nothing is kept until the content arrives.
+    func testEmptyFramesBeforeAShareAreNeverKept() {
+        var gate = ShareFrameGate(threshold: 8)
+        let steps = run([
+            (Self.loading, .empty), (Self.loading, .empty),
+            (Self.blank, .empty),
+            (Self.content, .content),
+        ], gate: &gate)
+        XCTAssertEqual(steps, ["drop empty", "skip placeholder", "drop empty", "open+keep"])
+    }
+
+    /// One empty check mid-share (slide transition, re-render) is dropped
+    /// but leaves the share open; the content coming back resets the count.
+    func testOneEmptyBlipDoesNotCloseTheShare() {
+        var gate = ShareFrameGate(threshold: 8)
+        let steps = run([
+            (Self.content, .content),
+            (Self.blank, .empty),
+            (Self.content, .content),   // same as the last kept frame
+            (Self.blank, .empty),
+            (Self.otherContent, .content),
+        ], gate: &gate)
+        XCTAssertEqual(steps, ["open+keep", "drop empty", "unchanged", "drop empty", "keep"])
+        XCTAssertTrue(gate.shareOpen)
+    }
+
+    /// The share-ended screen read without OCR: two empty checks close the
+    /// share, the window stays watched, and the next share opens a new one.
+    func testPersistentEmptyClosesTheShareAndKeepsWatching() {
+        var gate = ShareFrameGate(threshold: 8)
+        let steps = run([
+            (Self.content, .content),
+            (Self.blank, .empty),
+            (Self.blank, .empty),
+            (Self.blank, .empty),
+            (Self.otherContent, .content),
+        ], gate: &gate)
+        XCTAssertEqual(steps, ["open+keep", "drop empty", "close (still empty)", "skip placeholder", "open+keep"])
+    }
+
+    // MARK: - Nothing-shared rule
+
+    func testNearlyBlankFrameIsEmptyEvenWithOCRDown() {
+        // OCR failed on every frame 2026-10-30 → 11-05; placeholders measured ≤ 3%.
+        XCTAssertTrue(ScreenFrameTriage.hasNoSharedContent(coverage: 0.029, ocrText: nil, ocrAvailable: false))
+        XCTAssertTrue(ScreenFrameTriage.hasNoSharedContent(coverage: 0, ocrText: nil, ocrAvailable: true))
+    }
+
+    /// A Teams notification over a loading pop-out: ~7% of the frame, a
+    /// handful of lines.
+    func testNotificationOverEmptyPopOutIsEmpty() {
+        let toast = "OLP Team Sync\nCarlos Ayala Gonzalez started the me...\nJoin\nMessage"
+        XCTAssertTrue(ScreenFrameTriage.hasNoSharedContent(coverage: 0.070, ocrText: toast, ocrAvailable: true))
+    }
+
+    /// Without text the sparse band is ambiguous — a dark share measured
+    /// 8.3% — so it is kept rather than lost.
+    func testSparseFrameIsKeptWhenOCRIsDown() {
+        XCTAssertFalse(ScreenFrameTriage.hasNoSharedContent(coverage: 0.070, ocrText: nil, ocrAvailable: false))
+    }
+
+    func testDarkTextHeavyShareIsContent() {
+        let ide = (1...40).map { "line \($0) of code" }.joined(separator: "\n")
+        XCTAssertFalse(ScreenFrameTriage.hasNoSharedContent(coverage: 0.083, ocrText: ide, ocrAvailable: true))
+        XCTAssertFalse(ScreenFrameTriage.hasNoSharedContent(coverage: 0.125, ocrText: "Chat", ocrAvailable: true))
+    }
+
+    func testLoadingContentScreenIsEmpty() {
+        XCTAssertTrue(ScreenFrameTriage.hasNoSharedContent(coverage: 0.30, ocrText: "Shared content\nLoading content…", ocrAvailable: true))
+        XCTAssertFalse(ScreenFrameTriage.hasNoSharedContent(
+            coverage: 0.30,
+            ocrText: (1...12).map { "Slide line \($0)" }.joined(separator: "\n") + "\nloading content from the cache",
+            ocrAvailable: true
+        ), "a slide that mentions loading content is content")
+    }
+
+    func testNonBackgroundFraction() {
+        XCTAssertEqual(ScreenFrameTriage.nonBackgroundFraction(grayscale: [UInt8](repeating: 255, count: 100)), 0)
+        XCTAssertEqual(ScreenFrameTriage.nonBackgroundFraction(grayscale: [UInt8](repeating: 30, count: 100)), 0)
+        // Dark canvas with a small light message: 3% off-background.
+        let message = [UInt8](repeating: 30, count: 97) + [UInt8](repeating: 220, count: 3)
+        XCTAssertEqual(ScreenFrameTriage.nonBackgroundFraction(grayscale: message), 0.03, accuracy: 1e-9)
+        // JPEG noise within tolerance is still background.
+        let noisy = (0..<100).map { UInt8(240 + $0 % 8) }
+        XCTAssertEqual(ScreenFrameTriage.nonBackgroundFraction(grayscale: noisy), 0)
     }
 
     /// The handover: the presenter stops, Teams shows its placeholder in the
@@ -606,5 +704,32 @@ final class ScreenFrameTriageTests: XCTestCase {
         ))
         XCTAssertTrue(ScreenShareCaptureService.isNotificationSurface(appName: "Microsoft Teams (Notification Center)", bundleID: ""))
         XCTAssertFalse(ScreenShareCaptureService.isNotificationSurface(appName: "Microsoft Teams", bundleID: "com.microsoft.teams2"))
+    }
+
+    // MARK: - Verdict.classify
+
+    func testClassifyPlaceholderBeatsEmpty() {
+        // A share-ended screen is also nearly blank; it must read as the
+        // placeholder so it closes the share at once.
+        let verdict = ShareFrameGate.Verdict.classify(
+            ocrText: "Content sharing has ended", ocrAvailable: true, coverage: 0.01,
+            phrases: ScreenFrameTriage.shareEndedPhrases
+        )
+        XCTAssertEqual(verdict, .placeholder)
+    }
+
+    func testClassifyBlankIsEmptyEvenWithOCRDown() {
+        let verdict = ShareFrameGate.Verdict.classify(
+            ocrText: nil, ocrAvailable: false, coverage: 0.01, phrases: ScreenFrameTriage.shareEndedPhrases
+        )
+        XCTAssertEqual(verdict, .empty)
+    }
+
+    func testClassifyBusyFrameIsContent() {
+        let text = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let verdict = ShareFrameGate.Verdict.classify(
+            ocrText: text, ocrAvailable: true, coverage: 0.3, phrases: ScreenFrameTriage.shareEndedPhrases
+        )
+        XCTAssertEqual(verdict, .content)
     }
 }

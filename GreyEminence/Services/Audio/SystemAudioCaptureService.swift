@@ -110,6 +110,9 @@ actor SystemAudioCaptureService {
         let lastBuffer = self.lastBufferAt
         let deliveredCount = self.delivered
         deliveredCount.withLock { $0 = 0 }
+        // The previous recording's last buffer would otherwise read as hours
+        // of silence to the watchdog (the "stopped flowing (62046s)" banner).
+        lastBuffer.withLock { $0 = nil }
 
         // Step 7: Create IOProc callback on the aggregate device
         var procID: AudioDeviceIOProcID?

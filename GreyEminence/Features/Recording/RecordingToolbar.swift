@@ -115,9 +115,9 @@ struct RecordingToolbar: View {
         .padding(.vertical, 10)
         .background(.bar)
         .overlay(alignment: .bottom) {
-            if let error = viewModel.errorMessage {
+            if let error = viewModel.bannerMessage {
                 Button {
-                    viewModel.errorMessage = nil
+                    viewModel.dismissBanner()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
