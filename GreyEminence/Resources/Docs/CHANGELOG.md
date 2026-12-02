@@ -4,6 +4,13 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.57.7 — 2026-12-02
+
+**Release build fix**
+- 0.57.6's release build failed on the CI toolchain (Xcode 16.4) over a
+  private property in the meeting header; nothing user-facing changes. This
+  is the first build of everything since 0.55.1 to ship.
+
 ## 0.57.6 — 2026-12-02
 
 **Refinements: constraints are sorted by how sure you are, not by priority**

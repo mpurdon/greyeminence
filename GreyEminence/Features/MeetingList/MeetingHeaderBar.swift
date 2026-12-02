@@ -16,7 +16,9 @@ struct MeetingHeaderBar: View {
     /// on-demand index pass completes.
     @State private var indexedRecordCount: Int?
     @State private var isIndexingForSearch = false
-    private var importedMeetings = ImportedMeetings.shared
+    // Computed, not stored: a plain private stored property makes this view's
+    // memberwise init private on the Xcode 16 toolchain CI builds with.
+    private var importedMeetings: ImportedMeetings { .shared }
 
     private enum ExportState: Equatable {
         case idle, success, error(String)
