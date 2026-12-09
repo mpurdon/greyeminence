@@ -171,6 +171,12 @@ final class StorageManager: Sendable {
         saveSidecar(shelf, to: refinementReportURL(for: meetingID))
     }
 
+    /// The versions of each feature's refinement spec, library-wide
+    /// (`RefinementSpecLines`). A sidecar, like the topic catalog.
+    var refinementSpecLinesURL: URL {
+        derivedURL.appendingPathComponent("refinement-spec-lines.json")
+    }
+
     /// Every meeting topic's category and aliases, library-wide. Derived
     /// from the stored insights, so a sidecar rather than a schema version:
     /// an older build opened on the same data loses nothing.

@@ -745,7 +745,8 @@ struct ContentView: View {
                         onOpenJiraSettings: {
                             SettingsNavigation.shared.pane = .jira
                             selectedDestination = .settings
-                        }
+                        },
+                        onSelectTopic: { selectedRefinement = $0 }
                     )
                     .id(topic.id)
                 } else {

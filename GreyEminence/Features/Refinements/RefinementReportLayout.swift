@@ -62,12 +62,12 @@ enum RefinementReportLayout {
             ))
         }
         /// Your own items for a section, then the control to add another.
-        func extras(_ section: RefinementReviewSection, _ row: @escaping (String) -> AnyView) -> [AnyView] {
+        func extras(_ section: RefinementReviewSection, _ row: @escaping (RefinementAddedItem) -> AnyView) -> [AnyView] {
             var views = review.added
                 .filter { $0.section == section && !(actions == nil && $0.review.isLeftOut) }
                 .map { added in
                     AnyView(RefinementReviewedItem(
-                        target: .added(added.id), section: section, text: added.text, review: added.review, actions: actions, row: row(added.text)
+                        target: .added(added.id), section: section, text: added.text, review: added.review, actions: actions, row: row(added)
                     ))
                 }
             if let actions { views.append(AnyView(RefinementAddItemButton(section: section, actions: actions))) }
@@ -89,9 +89,9 @@ enum RefinementReportLayout {
         func board(_ section: RefinementReviewSection, _ entries: [RefinementBoardEntry], _ actions: RefinementReviewActions) -> [AnyView] {
             [AnyView(RefinementPriorityBoard(section: section, entries: entries, actions: actions))]
         }
-        func addedEntries(_ section: RefinementReviewSection, _ row: (String) -> AnyView) -> [RefinementBoardEntry] {
+        func addedEntries(_ section: RefinementReviewSection, _ row: (RefinementAddedItem) -> AnyView) -> [RefinementBoardEntry] {
             review.added.filter { $0.section == section }.map {
-                RefinementBoardEntry(target: .added($0.id), text: $0.text, review: $0.review, row: row($0.text))
+                RefinementBoardEntry(target: .added($0.id), text: $0.text, review: $0.review, row: row($0))
             }
         }
 
@@ -100,8 +100,12 @@ enum RefinementReportLayout {
             if let edited { shown.text = edited }
             return AnyView(RefinementCriterionRow(criterion: shown, showsEvidence: inline, chips: citations?.chips(.criterion(i))))
         }
-        let addedCriterionRow = { (text: String) -> AnyView in
-            AnyView(RefinementCriterionRow(criterion: .init(text: text, basis: .added), showsEvidence: false))
+        let addedCriterionRow = { (added: RefinementAddedItem) -> AnyView in
+            if let version = added.carriedFromVersion {
+                return AnyView(RefinementCriterionRow(criterion: .init(text: added.text, basis: .added, evidence: "Deferred in v\(version)"),
+                                                      carriedFrom: version))
+            }
+            return AnyView(RefinementCriterionRow(criterion: .init(text: added.text, basis: .added), showsEvidence: false))
         }
         builder.section("Acceptance Criteria", systemImage: "checkmark.seal", count: count(content.acceptanceCriteria.count, .criteria),
                         items: actions.map { actions in
@@ -113,32 +117,12 @@ enum RefinementReportLayout {
                         } ?? content.acceptanceCriteria.enumerated().compactMap { i, criterion in
                             item(.criterion(i), .criteria, criterion.text) { criterionRow(i, criterion, $0) }
                         } + extras(.criteria, addedCriterionRow))
-        builder.section("Decisions", systemImage: "arrow.triangle.branch", count: count(content.decisions.count, .decisions),
-                        items: content.decisions.enumerated().compactMap { i, decision in
-                            item(.decision(i), .decisions, decision.decision) { edited in
-                                var shown = decision
-                                if let edited { shown.decision = edited }
-                                return AnyView(RefinementDecisionCard(decision: shown, chips: citations?.chips(.decision(i))))
-                            }
-                        } + extras(.decisions) { text in
-                            AnyView(RefinementBulletRow(systemImage: "arrow.triangle.branch", tint: .accentColor, text: text, caption: "Added in review"))
-                        })
-        builder.section("Rejected Approaches", systemImage: "xmark.circle", count: count(content.rejectedApproaches.count, .rejected),
-                        items: content.rejectedApproaches.enumerated().compactMap { i, rejected in
-                            item(.rejected(i), .rejected, rejected.approach) { edited in
-                                AnyView(RefinementBulletRow(systemImage: "xmark", tint: .red, text: edited ?? rejected.approach,
-                                                            caption: rejected.reason?.nonEmpty.map { "Why: \($0)" },
-                                                            chips: citations?.chips(.rejected(i))))
-                            }
-                        } + extras(.rejected) { text in
-                            AnyView(RefinementBulletRow(systemImage: "xmark", tint: .red, text: text, caption: "Added in review"))
-                        })
         let constraintRow = { (i: Int, constraint: RefinementReportContent.Constraint, edited: String?) -> AnyView in
             AnyView(RefinementBulletRow(systemImage: "lock.fill", tint: .brown, text: edited ?? constraint.text,
                                         caption: constraint.source?.nonEmpty, chips: citations?.chips(.constraint(i))))
         }
-        let addedConstraintRow = { (text: String) -> AnyView in
-            AnyView(RefinementBulletRow(systemImage: "lock.fill", tint: .brown, text: text, caption: "Added in review"))
+        let addedConstraintRow = { (added: RefinementAddedItem) -> AnyView in
+            AnyView(RefinementBulletRow(systemImage: "lock.fill", tint: .brown, text: added.text, caption: addedCaption(added)))
         }
         builder.section("Constraints & Assumptions", systemImage: "lock", count: count(content.constraints.count, .constraints),
                         items: actions.map { actions in
@@ -150,14 +134,34 @@ enum RefinementReportLayout {
                         } ?? content.constraints.enumerated().compactMap { i, constraint in
                             item(.constraint(i), .constraints, constraint.text) { constraintRow(i, constraint, $0) }
                         } + extras(.constraints, addedConstraintRow))
+        builder.section("Decisions", systemImage: "arrow.triangle.branch", count: count(content.decisions.count, .decisions),
+                        items: content.decisions.enumerated().compactMap { i, decision in
+                            item(.decision(i), .decisions, decision.decision) { edited in
+                                var shown = decision
+                                if let edited { shown.decision = edited }
+                                return AnyView(RefinementDecisionCard(decision: shown, chips: citations?.chips(.decision(i))))
+                            }
+                        } + extras(.decisions) { added in
+                            AnyView(RefinementBulletRow(systemImage: "arrow.triangle.branch", tint: .accentColor, text: added.text, caption: addedCaption(added)))
+                        })
+        builder.section("Rejected Approaches", systemImage: "xmark.circle", count: count(content.rejectedApproaches.count, .rejected),
+                        items: content.rejectedApproaches.enumerated().compactMap { i, rejected in
+                            item(.rejected(i), .rejected, rejected.approach) { edited in
+                                AnyView(RefinementBulletRow(systemImage: "xmark", tint: .red, text: edited ?? rejected.approach,
+                                                            caption: rejected.reason?.nonEmpty.map { "Why: \($0)" },
+                                                            chips: citations?.chips(.rejected(i))))
+                            }
+                        } + extras(.rejected) { added in
+                            AnyView(RefinementBulletRow(systemImage: "xmark", tint: .red, text: added.text, caption: addedCaption(added)))
+                        })
         builder.section("For the Implementer and Reviewer", systemImage: "eye", count: count(content.reviewerNotes.count, .notes),
                         items: content.reviewerNotes.enumerated().compactMap { i, note in
                             item(.note(i), .notes, note) { edited in
                                 AnyView(RefinementBulletRow(systemImage: "lightbulb.fill", tint: .yellow, text: edited ?? note, caption: nil,
                                                             chips: citations?.chips(.note(i))))
                             }
-                        } + extras(.notes) { text in
-                            AnyView(RefinementBulletRow(systemImage: "lightbulb.fill", tint: .yellow, text: text, caption: "Added in review"))
+                        } + extras(.notes) { added in
+                            AnyView(RefinementBulletRow(systemImage: "lightbulb.fill", tint: .yellow, text: added.text, caption: addedCaption(added)))
                         })
         builder.section("Open Questions", systemImage: "questionmark.bubble", count: count(content.openQuestions.count, .questions),
                         items: content.openQuestions.enumerated().compactMap { i, question in
@@ -166,10 +170,15 @@ enum RefinementReportLayout {
                                                             caption: question.owner?.nonEmpty.map { "Owner: \($0)" },
                                                             chips: citations?.chips(.question(i))))
                             }
-                        } + extras(.questions) { text in
-                            AnyView(RefinementBulletRow(systemImage: "questionmark", tint: .orange, text: text, caption: "Added in review"))
+                        } + extras(.questions) { added in
+                            AnyView(RefinementBulletRow(systemImage: "questionmark", tint: .orange, text: added.text, caption: addedCaption(added)))
                         })
         return builder.blocks
+    }
+
+    /// Under an item you didn't get from this meeting.
+    static func addedCaption(_ added: RefinementAddedItem) -> String {
+        added.carriedFromVersion.map { "Carried from v\($0)" } ?? "Added in review"
     }
 
     /// "Generated Sep 23, 2026 at 4:12 PM · Claude Sonnet" — under the
@@ -343,11 +352,19 @@ struct RefinementCriterionRow: View {
     let criterion: RefinementReportContent.Criterion
     var showsEvidence = true
     var chips: RefinementCitationChips?
+    /// Brought forward from this version of the spec.
+    var carriedFrom: Int?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            RefinementBasisBadge(basis: criterion.basis, confidence: criterion.confidence)
-                .frame(minWidth: 72, alignment: .leading)
+            Group {
+                if let carriedFrom {
+                    RefinementVersionBadge(number: carriedFrom, prefix: "FROM ")
+                } else {
+                    RefinementBasisBadge(basis: criterion.basis, confidence: criterion.confidence)
+                }
+            }
+            .frame(minWidth: 72, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 Text(criterion.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -519,5 +536,23 @@ struct RefinementSpecCard: View {
                 }
             }
         }
+    }
+}
+
+/// "v2", or "FROM V1" on a carried item: a spec version, in one style
+/// wherever it appears.
+struct RefinementVersionBadge: View {
+    let number: Int
+    var prefix = ""
+    var isCurrent = false
+
+    var body: some View {
+        Text(prefix + (prefix.isEmpty ? "v\(number)" : "V\(number)"))
+            .font(.caption2.weight(.bold).monospacedDigit())
+            .foregroundStyle(isCurrent ? Color.white : Color.teal)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(isCurrent ? Color.teal : Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize()
     }
 }

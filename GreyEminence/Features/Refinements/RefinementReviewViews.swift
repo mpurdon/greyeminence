@@ -37,7 +37,7 @@ enum RefinementReviewTarget: Hashable {
 enum RefinementBucket: String, CaseIterable, Identifiable {
     case unsorted
     // Acceptance criteria
-    case must, should, could, wont, ignore
+    case must, should, could, deferred, wont, ignore
     // Constraints
     case confirmed, toVerify, doesNotApply
 
@@ -45,7 +45,7 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
 
     /// The boxes, in order; `.unsorted` is the workspace above them.
     static func boxes(for section: RefinementReviewSection) -> [RefinementBucket] {
-        section == .constraints ? [.confirmed, .toVerify, .doesNotApply] : [.must, .should, .could, .wont, .ignore]
+        section == .constraints ? [.confirmed, .toVerify, .doesNotApply] : [.must, .should, .could, .deferred, .wont, .ignore]
     }
 
     /// What "Move to" offers.
@@ -68,6 +68,7 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .must: self = .must
         case .should: self = .should
         case .could: self = .could
+        case .deferred: self = .deferred
         case .wont: self = .wont
         case nil: self = .unsorted
         }
@@ -79,6 +80,7 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .must: "Must"
         case .should: "Should"
         case .could: "Could"
+        case .deferred: "Deferred"
         case .wont: "Won't"
         case .ignore: "Ignore"
         case .confirmed: "Confirmed"
@@ -93,6 +95,7 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .must: .red
         case .should: .orange
         case .could: .blue
+        case .deferred: .purple
         case .wont: .gray
         case .ignore: .secondary
         case .confirmed: .green
@@ -107,6 +110,7 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .must: "Required for the feature to be done"
         case .should: "Expected, but the feature could ship without it"
         case .could: "Nice to have"
+        case .deferred: "Wanted, but not in this version — the backlog for the next one"
         case .wont: "Decided against — goes in the spec as a non-goal"
         case .ignore: "Left out of the spec entirely"
         case .confirmed: "Checked and true — the design has to respect it"
@@ -125,6 +129,7 @@ enum RefinementBucket: String, CaseIterable, Identifiable {
         case .must: review.priority = .must
         case .should: review.priority = .should
         case .could: review.priority = .could
+        case .deferred: review.priority = .deferred
         case .wont: review.priority = .wont
         case .unsorted, .ignore: review.priority = nil
         case .confirmed, .toVerify, .doesNotApply: review.priority = nil
@@ -369,6 +374,7 @@ struct RefinementPriorityChip: View {
         case .must: .red
         case .should: .orange
         case .could: .blue
+        case .deferred: .purple
         case .wont: .secondary
         }
     }

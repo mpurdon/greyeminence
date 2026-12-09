@@ -253,12 +253,16 @@ final class RefinementReportTests: XCTestCase {
         let content = try XCTUnwrap(RefinementReportService.parse(response: fullResponse))
         let report = RefinementReport(content: content, generatedAt: .now, modelIdentifier: "m", promptVersion: "v", transcriptFingerprint: "f")
         let markdown = RefinementReportMarkdown.full(report, title: "Upload limits", date: Date(timeIntervalSince1970: 1_790_000_000))
-        for heading in ["## 1. Intent", "## 2. Acceptance criteria that emerged", "## 3. Decisions made during refinement",
-                        "## 4. Rejected approaches", "## 5. Constraints and assumptions",
+        let headings = ["## 1. Intent", "## 2. Acceptance criteria that emerged", "## 3. Constraints and assumptions",
+                        "## 4. Decisions made during refinement", "## 5. Rejected approaches",
                         "## 6. Implementer- and reviewer-relevant information", "## 7. Open questions",
-                        "## 8. Effective session spec", "### Acceptance Criteria", "### Open Questions"] {
+                        "## 8. Effective session spec", "### Acceptance Criteria", "### Open Questions"]
+        for heading in headings {
             XCTAssertTrue(markdown.contains(heading), "missing \(heading)")
         }
+        // Constraints read before decisions: the decisions were made with them in mind.
+        let offsets = headings.compactMap { markdown.range(of: $0)?.lowerBound }
+        XCTAssertEqual(offsets, offsets.sorted(), "sections out of order")
         XCTAssertTrue(markdown.contains("- **EXPLICIT** — Uploads over 10MB are rejected"))
         XCTAssertTrue(markdown.contains("**INFERRED · Medium confidence** — The error names the limit"))
         XCTAssertTrue(markdown.contains("  - **Reason/evidence:** Not stated"), "a missing reason is said, never invented")

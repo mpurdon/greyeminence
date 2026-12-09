@@ -25,7 +25,7 @@ final class RefinementConstraintTriageTests: XCTestCase {
 
     func testConstraintsHaveTheirOwnBoxes() {
         XCTAssertEqual(RefinementBucket.boxes(for: .constraints), [.confirmed, .toVerify, .doesNotApply])
-        XCTAssertEqual(RefinementBucket.boxes(for: .criteria), [.must, .should, .could, .wont, .ignore])
+        XCTAssertEqual(RefinementBucket.boxes(for: .criteria), [.must, .should, .could, .deferred, .wont, .ignore])
         XCTAssertEqual(RefinementBucket.choices(for: .constraints).first, .unsorted)
     }
 
@@ -140,14 +140,14 @@ final class RefinementConstraintTriageTests: XCTestCase {
         review.added.append(.init(section: .constraints, text: "Added fact", review: .init(constraintStatus: .confirmed)))
 
         let text = RefinementReportMarkdown.rationale(content(), review: review)
-        XCTAssertTrue(text.contains("## 5. Constraints and assumptions"))
+        XCTAssertTrue(text.contains("## 3. Constraints and assumptions"))
         XCTAssertTrue(text.contains("**[Confirmed]** Mongo transactions only\n  - **Reviewer note:** checked with infra"))
         XCTAssertTrue(text.contains("**[To verify]** Code freeze is the 16th"))
         XCTAssertFalse(text.contains("Milo owns its own storage"), "doesn't apply, so out")
         XCTAssertTrue(text.contains("- Cadence testing is tedious"), "unsorted constraints are untagged")
         XCTAssertTrue(text.contains("**[Confirmed]** Added fact"))
-        let section = String(text[text.range(of: "## 5.")!.lowerBound..<text.range(of: "## 6.")!.lowerBound])
-        for priority in ["[Must]", "[Should]", "[Could]", "[Won't]"] {
+        let section = String(text[text.range(of: "## 3.")!.lowerBound..<text.range(of: "## 4.")!.lowerBound])
+        for priority in ["[Must]", "[Should]", "[Could]", "[Deferred]", "[Won't]"] {
             XCTAssertFalse(section.contains(priority), "constraints carry no priority tag: \(priority)")
         }
     }

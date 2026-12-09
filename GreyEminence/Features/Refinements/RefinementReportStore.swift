@@ -81,8 +81,15 @@ final class RefinementReportStore {
 
     func isGeneratingSpec(_ topic: RefinementTopic) -> Bool { generatingSpec.contains(topic.id) }
 
+    /// A version of a spec that a later one continues is kept as it was:
+    /// the later one was built on it. Every change to a report's review,
+    /// spec or content goes through this.
+    func isFrozen(_ topic: RefinementTopic) -> Bool {
+        RefinementSpecLineStore.shared.isSuperseded(topic)
+    }
+
     func editReview(_ topic: RefinementTopic, _ change: (inout RefinementReview) -> Void) {
-        guard var report = report(for: topic) else { return }
+        guard !isFrozen(topic), var report = report(for: topic) else { return }
         let before = report
         report.editReview(change)
         if report != before { save(report, for: topic) }
@@ -90,20 +97,20 @@ final class RefinementReportStore {
 
     /// Accept the rationale and write the spec from it.
     func acceptRationale(_ topic: RefinementTopic) {
-        guard var report = report(for: topic) else { return }
+        guard !isFrozen(topic), var report = report(for: topic) else { return }
         report.acceptRationale()
         save(report, for: topic)
         generateSpec(topic)
     }
 
     func reopenRationale(_ topic: RefinementTopic) {
-        guard var report = report(for: topic) else { return }
+        guard !isFrozen(topic), var report = report(for: topic) else { return }
         report.reopenRationale()
         save(report, for: topic)
     }
 
     func verifySpec(_ topic: RefinementTopic) {
-        guard var report = report(for: topic) else { return }
+        guard !isFrozen(topic), var report = report(for: topic) else { return }
         report.verifySpec()
         save(report, for: topic)
     }
@@ -112,7 +119,7 @@ final class RefinementReportStore {
     /// failed attempt.
     func generateSpec(_ topic: RefinementTopic) {
         let key = topic.id
-        guard !generatingSpec.contains(key), let report = report(for: topic), report.isRationaleAccepted else { return }
+        guard !generatingSpec.contains(key), !isFrozen(topic), let report = report(for: topic), report.isRationaleAccepted else { return }
         let meetingID = topic.meeting.id
         let feature = topic.feature
         let rationale = RefinementReportMarkdown.rationale(report.content, review: report.review)
@@ -149,7 +156,7 @@ final class RefinementReportStore {
 
     func generate(for topic: RefinementTopic) {
         let key = topic.id
-        guard !generating.contains(key) else { return }
+        guard !generating.contains(key), !isFrozen(topic) else { return }
         let meetingID = topic.meeting.id
         let input = RefinementReportService.input(for: topic.meeting, feature: topic.feature)
         generating.insert(key)
@@ -172,6 +179,11 @@ final class RefinementReportStore {
                 report.jiraIssue = self.report(for: topic)?.jiraIssue
                 report.reviewStatus = report.jiraIssue == nil ? .new : .filed
                 save(report, for: topic)
+                // A new report has a new review: a later version starts
+                // again from what the one before it deferred.
+                if let number = RefinementSpecLineStore.shared.position(of: topic)?.number, number > 1 {
+                    carryForward(into: topic, version: number)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 errors[key] = error.localizedDescription
@@ -193,6 +205,49 @@ final class RefinementReportStore {
         report.jiraIssue = issue
         report.reviewStatus = .filed
         save(report, for: topic)
+    }
+
+    // MARK: - Spec versions
+
+    /// The report at a spec line's address.
+    func report(at ref: RefinementReportRef) -> RefinementReport? {
+        shelf(ref.meetingID).reports[ref.featureKey]
+    }
+
+    /// Re-save a report under its feature's key, where spec lines look for
+    /// it, if it was found under a legacy or renamed one.
+    func storeUnderOwnKey(_ topic: RefinementTopic) {
+        guard report(at: topic.ref) == nil, let report = report(for: topic) else { return }
+        save(report, for: topic)
+    }
+
+    /// Bring what the version before `topic` deferred, left open and stood
+    /// on into `topic`'s review. `version` is `topic`'s own number.
+    func carryForward(into topic: RefinementTopic, version: Int) {
+        guard let previous = RefinementSpecLineStore.shared.lines.predecessor(of: topic.ref),
+              let earlier = report(at: previous), var report = report(for: topic) else { return }
+        let items = RefinementCarryForward.items(from: earlier)
+        guard !items.isEmpty else { return }
+        let before = report
+        // Read before mutating: the closure must not touch `report` while
+        // editReview has it inout.
+        let content = report.content
+        report.editReview { review in
+            RefinementCarryForward.carry(items, fromVersion: version - 1, into: &review, content: content)
+        }
+        if report != before { save(report, for: topic) }
+    }
+
+    /// Undo `carryForward` after `topic` leaves its spec line.
+    func dropCarried(from topic: RefinementTopic) {
+        guard var report = report(for: topic), report.review?.added.contains(where: { $0.carriedFromVersion != nil }) == true else { return }
+        report.editReview { RefinementCarryForward.dropUntouchedCarried(from: &$0) }
+        save(report, for: topic)
+    }
+
+    /// Redraw what reads through the store after a change it doesn't own.
+    func touch() {
+        revision += 1
     }
 
     private func shelf(_ meetingID: UUID) -> RefinementReportShelf {

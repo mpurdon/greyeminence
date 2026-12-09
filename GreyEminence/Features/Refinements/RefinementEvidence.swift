@@ -109,18 +109,19 @@ struct RefinementEvidenceIndex: Sendable {
     /// share, a general observation) — still shown, just without a passage.
     private(set) var uncitedNotes: [(ref: RefinementItemRef, text: String, note: String)] = []
 
+    /// Numbered in the order the rationale reads, so chips count up down the page.
     init(_ content: RefinementReportContent) {
         for (i, item) in content.acceptanceCriteria.enumerated() {
             add(.criterion(i), text: item.text, explicit: item.citations, evidence: item.evidence, note: item.evidence)
+        }
+        for (i, item) in content.constraints.enumerated() {
+            add(.constraint(i), text: item.text, explicit: item.citations, evidence: item.source, note: item.source)
         }
         for (i, item) in content.decisions.enumerated() {
             add(.decision(i), text: item.decision, explicit: item.citations, evidence: item.reason, note: item.reason)
         }
         for (i, item) in content.rejectedApproaches.enumerated() {
             add(.rejected(i), text: item.approach, explicit: item.citations, evidence: item.reason, note: item.reason)
-        }
-        for (i, item) in content.constraints.enumerated() {
-            add(.constraint(i), text: item.text, explicit: item.citations, evidence: item.source, note: item.source)
         }
         for (i, note) in content.reviewerNotes.enumerated() {
             // The note is its own text; repeating it as the evidence line adds nothing.

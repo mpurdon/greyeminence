@@ -1,13 +1,15 @@
 import Foundation
 
 /// How much an acceptance criterion matters — MoSCoW, the scale refinement
-/// meetings already talk in. Constraints aren't sorted this way: they bound
+/// meetings already talk in, plus Deferred: wanted, but not in this version.
+/// Deferred criteria are the backlog a later version of the spec starts
+/// from; Won't is decided against for good. Constraints aren't sorted this way: they bound
 /// the solution rather than ask to be delivered, so what you decide about
 /// one is whether it's real (`RefinementConstraintStatus`). Reviews saved
 /// before that gave constraints a priority; `RefinementReview` converts
 /// them as it loads.
 enum RefinementPriority: String, Codable, Sendable, CaseIterable, Identifiable {
-    case must, should, could, wont
+    case must, should, could, deferred, wont
 
     var id: String { rawValue }
 
@@ -16,6 +18,7 @@ enum RefinementPriority: String, Codable, Sendable, CaseIterable, Identifiable {
         case .must: "Must"
         case .should: "Should"
         case .could: "Could"
+        case .deferred: "Deferred"
         case .wont: "Won't"
         }
     }
@@ -106,7 +109,7 @@ struct RefinementItemReview: Codable, Sendable, Equatable {
         priority = nil
         switch legacy {
         case .must, .should: constraintStatus = constraintStatus ?? .confirmed
-        case .could: constraintStatus = constraintStatus ?? .toVerify
+        case .could, .deferred: constraintStatus = constraintStatus ?? .toVerify
         case .wont: isLeftOut = true
         }
     }
@@ -118,6 +121,9 @@ struct RefinementAddedItem: Codable, Sendable, Equatable, Identifiable {
     let section: RefinementReviewSection
     var text: String
     var review = RefinementItemReview()
+    /// Brought forward from this version of the spec when this report was
+    /// made the next one (`RefinementCarryForward`); nil for your own.
+    var carriedFromVersion: Int?
 }
 
 /// Everything you've done to a report's rationale, and the spec generated

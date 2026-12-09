@@ -157,6 +157,7 @@ struct RefinementListView: View {
             topic: topic,
             status: report?.status ?? .notBuilt,
             jiraKey: report?.jiraIssue?.key,
+            version: RefinementSpecLineStore.shared.position(of: topic)?.number,
             isGenerating: store.isGenerating(topic),
             isUnderMeeting: grouping == .meeting
         )
@@ -305,6 +306,8 @@ private struct RefinementRow: View {
     let topic: RefinementTopic
     let status: RefinementStatus
     let jiraKey: String?
+    /// Which version of its feature's spec this is, when it's one.
+    let version: Int?
     let isGenerating: Bool
     /// In Meeting mode the meeting's header carries its title, time,
     /// speakers and likelihood; the row is just the feature, indented.
@@ -321,6 +324,7 @@ private struct RefinementRow: View {
                 Text(topic.feature)
                     .lineLimit(2)
                 Spacer(minLength: 4)
+                versionBadge
                 statusIcon
             }
             .padding(.leading, 14)
@@ -337,6 +341,7 @@ private struct RefinementRow: View {
                     .font(.body.weight(.medium))
                     .lineLimit(2)
                 Spacer(minLength: 4)
+                versionBadge
                 statusIcon
             }
             HStack(spacing: 4) {
@@ -370,6 +375,14 @@ private struct RefinementRow: View {
             .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var versionBadge: some View {
+        if let version {
+            RefinementVersionBadge(number: version)
+                .help("Version \(version) of this feature's spec")
+        }
     }
 
     @ViewBuilder

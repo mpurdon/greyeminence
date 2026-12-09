@@ -1134,8 +1134,8 @@ enum AIPromptTemplates {
     static let defaultRefinementSpecPrompt: String = """
         A team refined the feature "{{feature}}" in a meeting. Its rationale \
         was reconstructed from the transcript and then reviewed by a person: \
-        they set priorities (Must / Should / Could / Won't) on acceptance \
-        criteria, said how sure they are of each constraint (Confirmed, or \
+        they set priorities (Must / Should / Could / Deferred / Won't) on \
+        acceptance criteria, said how sure they are of each constraint (Confirmed, or \
         To verify when nobody has checked it, dropping those that don't \
         apply), rewrote items, answered open questions, added items and \
         notes, and removed what didn't belong.
@@ -1150,10 +1150,11 @@ enum AIPromptTemplates {
         {
           "intent": "1-2 sentences",
           "acceptance_criteria": ["[Must] observable condition", "..."],
-          "decisions": ["..."],
           "constraints": ["..."],
           "assumptions": ["..."],
-          "open_questions": ["..."]
+          "decisions": ["..."],
+          "open_questions": ["..."],
+          "deferred": ["..."]
         }
 
         Rules:
@@ -1162,12 +1163,18 @@ enum AIPromptTemplates {
         isn't in the rationale above.
         - Keep each acceptance criterion's priority as a prefix: "[Must] …". \
         Order criteria Must, Should, Could. A Won't criterion goes in \
-        constraints as an explicit non-goal ("Out of scope: …").
+        constraints as an explicit non-goal ("Out of scope: …"). A \
+        [Deferred] criterion is wanted but not in this version: put it in \
+        deferred, with no prefix, and never in acceptance_criteria or \
+        constraints.
         - Constraints are what the design has to respect. Write the \
         [Confirmed] ones, and any with no tag, as plain statements with no \
         prefix. A [To verify] constraint is an assumption nobody has \
         checked: put it in assumptions, worded as what needs checking, and \
         never state it as fact.
+        - Items marked CARRIED FROM vN came from the previous version of \
+        this spec. Treat them like the rest: their priority or status \
+        decides where they go.
         - A resolved question is settled: fold its answer into the criteria, \
         decisions or constraints it affects, and leave it out of \
         open_questions. Only unresolved questions remain there.

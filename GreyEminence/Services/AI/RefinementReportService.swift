@@ -76,14 +76,18 @@ struct RefinementReportContent: Codable, Sendable, Equatable {
         /// state them as fact. Absent from specs written before this existed.
         var assumptions: [String]
         var openQuestions: [String]
+        /// Criteria wanted but not in this version: the backlog the next
+        /// version starts from. Absent from specs written before this existed.
+        var deferred: [String]
 
-        init(intent: String = "", acceptanceCriteria: [String] = [], decisions: [String] = [], constraints: [String] = [], assumptions: [String] = [], openQuestions: [String] = []) {
+        init(intent: String = "", acceptanceCriteria: [String] = [], decisions: [String] = [], constraints: [String] = [], assumptions: [String] = [], openQuestions: [String] = [], deferred: [String] = []) {
             self.intent = intent
             self.acceptanceCriteria = acceptanceCriteria
             self.decisions = decisions
             self.constraints = constraints
             self.assumptions = assumptions
             self.openQuestions = openQuestions
+            self.deferred = deferred
         }
 
         init(from decoder: Decoder) throws {
@@ -94,38 +98,46 @@ struct RefinementReportContent: Codable, Sendable, Equatable {
             constraints = c.lossyStrings(.constraints)
             assumptions = c.lossyStrings(.assumptions)
             openQuestions = c.lossyStrings(.openQuestions)
+            deferred = c.lossyStrings(.deferred)
         }
 
-        /// The spec's listed parts, titled once so the view and the
-        /// Markdown can't drift apart.
+        /// The spec's listed parts, in reading order and titled once so the
+        /// view and the Markdown can't drift apart. Constraints come before
+        /// decisions: the decisions were made with them in mind.
         enum List: CaseIterable {
-            case criteria, decisions, constraints, assumptions, questions
+            case criteria, constraints, assumptions, decisions, questions, deferred
 
             var title: String {
                 switch self {
                 case .criteria: "Acceptance Criteria"
-                case .decisions: "Important Decisions"
                 case .constraints: "Constraints / Non-goals"
                 case .assumptions: "Assumptions to Verify"
+                case .decisions: "Important Decisions"
                 case .questions: "Open Questions"
+                case .deferred: "Deferred to a Later Version"
                 }
             }
         }
 
-        /// Whether the spec shows this part. Assumptions appear only when
-        /// there are some: most specs have none, and a "None." under every
-        /// one would be noise.
+        /// Whether the spec shows this part. Assumptions and deferred
+        /// criteria appear only when there are some: most specs have none,
+        /// and a "None." under every one would be noise.
         func shows(_ list: List) -> Bool {
-            list != .assumptions || !assumptions.isEmpty
+            switch list {
+            case .assumptions: !assumptions.isEmpty
+            case .deferred: !deferred.isEmpty
+            default: true
+            }
         }
 
         func items(_ list: List) -> [String] {
             switch list {
             case .criteria: acceptanceCriteria
-            case .decisions: decisions
             case .constraints: constraints
             case .assumptions: assumptions
+            case .decisions: decisions
             case .questions: openQuestions
+            case .deferred: deferred
             }
         }
     }
@@ -546,10 +558,21 @@ enum RefinementReportMarkdown {
             if let text = r.editedText?.nonEmpty { edited.text = text }
             criteria.append(tag(r.priority) + criterionLine(edited) + noteLines(r))
         }
-        criteria += added(.criteria) { tag($0.review.priority) + "**ADDED IN REVIEW** — \($0.text)" }
+        criteria += added(.criteria) { tag($0.review.priority) + "**\(origin($0))** — \($0.text)" }
         out.append(list(criteria))
 
-        out.append("## 3. Decisions made during refinement")
+        out.append("## 3. Constraints and assumptions")
+        var constraints: [String] = []
+        for (i, item) in content.constraints.enumerated() {
+            let r = review.item(.constraint(i))
+            guard !r.isLeftOut else { continue }
+            let text = r.editedText?.nonEmpty ?? item.text
+            constraints.append(tag(r.constraintStatus) + (item.source?.nonEmpty.map { "\(text) _(\($0))_" } ?? text) + noteLines(r))
+        }
+        constraints += added(.constraints) { tag($0.review.constraintStatus) + $0.text + carriedSuffix($0) }
+        out.append(list(constraints))
+
+        out.append("## 4. Decisions made during refinement")
         var decisions: [String] = []
         for (i, decision) in content.decisions.enumerated() {
             let r = review.item(.decision(i))
@@ -565,7 +588,7 @@ enum RefinementReportMarkdown {
         decisions += added(.decisions) { "**Decision (added in review):** \($0.text)" }
         out.append(list(decisions))
 
-        out.append("## 4. Rejected approaches")
+        out.append("## 5. Rejected approaches")
         var rejected: [String] = []
         for (i, item) in content.rejectedApproaches.enumerated() {
             let r = review.item(.rejected(i))
@@ -575,17 +598,6 @@ enum RefinementReportMarkdown {
         }
         rejected += added(.rejected) { $0.text }
         out.append(list(rejected))
-
-        out.append("## 5. Constraints and assumptions")
-        var constraints: [String] = []
-        for (i, item) in content.constraints.enumerated() {
-            let r = review.item(.constraint(i))
-            guard !r.isLeftOut else { continue }
-            let text = r.editedText?.nonEmpty ?? item.text
-            constraints.append(tag(r.constraintStatus) + (item.source?.nonEmpty.map { "\(text) _(\($0))_" } ?? text) + noteLines(r))
-        }
-        constraints += added(.constraints) { tag($0.review.constraintStatus) + $0.text }
-        out.append(list(constraints))
 
         out.append("## 6. Implementer- and reviewer-relevant information")
         var notes: [String] = []
@@ -606,7 +618,7 @@ enum RefinementReportMarkdown {
             if let text = r.editedText?.nonEmpty { edited.question = text }
             questions.append(questionLine(edited) + resolutionLine(r) + noteLines(r))
         }
-        questions += added(.questions) { $0.text + resolutionLine($0.review) }
+        questions += added(.questions) { $0.text + carriedSuffix($0) + resolutionLine($0.review) }
         out.append(list(questions))
 
         return out.joined(separator: "\n\n") + "\n"
@@ -634,6 +646,15 @@ enum RefinementReportMarkdown {
 
     static func questionLine(_ question: RefinementReportContent.OpenQuestion) -> String {
         question.owner?.nonEmpty.map { "\(question.question) _(owner: \($0))_" } ?? question.question
+    }
+
+    /// Where an item you didn't get from this meeting came from.
+    static func origin(_ added: RefinementAddedItem) -> String {
+        added.carriedFromVersion.map { "CARRIED FROM v\($0)" } ?? "ADDED IN REVIEW"
+    }
+
+    private static func carriedSuffix(_ added: RefinementAddedItem) -> String {
+        added.carriedFromVersion.map { " _(carried from v\($0))_" } ?? ""
     }
 
     private static func tag(_ priority: RefinementPriority?) -> String {

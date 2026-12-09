@@ -24,6 +24,15 @@ enum FeatureHighlightCatalog {
     /// set its `version` to that release's MARKETING_VERSION.
     static let all: [FeatureHighlight] = [
         FeatureHighlight(
+            id: "spec-versions",
+            version: "0.58.0",
+            title: "Specs with versions, and a Deferred box",
+            summary: "Acceptance criteria have a new Deferred box for what you want, just not in this version; the spec lists them under Deferred to a Later Version. When a later meeting refines the same feature, choose Versions \u{2192} Continue an Earlier Spec\u{2026} (or accept the suggestion) and that report becomes v2: it starts with v1\u{2019}s deferred criteria to sort again, its open questions and its constraints, while v1 stays exactly as it was. Constraints & Assumptions now come before Decisions, since the decisions were made with them in mind.",
+            systemImage: "square.stack.3d.up",
+            tint: .teal,
+            destination: .refinements
+        ),
+        FeatureHighlight(
             id: "import-recording",
             version: "0.57.0",
             title: "Import a recording as a meeting",

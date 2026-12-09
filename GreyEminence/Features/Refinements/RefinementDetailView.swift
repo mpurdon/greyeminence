@@ -1,4 +1,5 @@
 import AppKit
+import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,9 +10,27 @@ struct RefinementDetailView: View {
     /// Opens the meeting, scrolled to a transcript line when one is given.
     var onOpenMeeting: (Meeting, UUID?) -> Void
     var onOpenJiraSettings: () -> Void
+    /// Shows another refinement — another version of this spec.
+    var onSelectTopic: (RefinementTopic) -> Void = { _ in }
 
+    @Environment(\.modelContext) private var modelContext
     private var meeting: Meeting { topic.meeting }
     private var store: RefinementReportStore { .shared }
+    private var lineStore: RefinementSpecLineStore { .shared }
+
+    // MARK: Spec versions
+    /// This report's versions, resolved to topics to open.
+    @State private var versionTopics: [RefinementReportRef: RefinementTopic] = [:]
+    /// An earlier report this one looks like it continues.
+    @State private var suggestion: RefinementTopicLookup.Candidate?
+    @State private var continueCandidates: [RefinementTopicLookup.Candidate]?
+    @State private var versionError: String?
+    /// Suggestions turned down, by topic ID, so they don't come back.
+    @AppStorage("refinementDismissedVersionSuggestions") private var dismissedSuggestions = ""
+
+    private var position: RefinementSpecLines.Position? { lineStore.position(of: topic) }
+    /// A later version continues this one: shown as it was, not edited.
+    private var isFrozen: Bool { position?.isSuperseded == true }
     @State private var showTicketSheet = false
     /// Regenerating replaces the report, review and all.
     @State private var confirmRegenerate = false
@@ -62,13 +81,15 @@ struct RefinementDetailView: View {
                 case .rationale:
                     HStack(spacing: 0) {
                         scrolling {
-                            RefinementReviewBar(
-                                report: report,
-                                isGeneratingSpec: store.isGeneratingSpec(topic),
-                                onAccept: { store.acceptRationale(topic) },
-                                onReopen: { store.reopenRationale(topic) },
-                                onShowSpec: { tab = .spec }
-                            )
+                            if !isFrozen {
+                                RefinementReviewBar(
+                                    report: report,
+                                    isGeneratingSpec: store.isGeneratingSpec(topic),
+                                    onAccept: { store.acceptRationale(topic) },
+                                    onReopen: { store.reopenRationale(topic) },
+                                    onShowSpec: { tab = .spec }
+                                )
+                            }
                             RefinementRationaleView(
                                 content: report.content,
                                 citations: RefinementReportLayout.Citations(
@@ -80,7 +101,8 @@ struct RefinementDetailView: View {
                                     }
                                 ),
                                 review: report.review,
-                                actions: reviewActions
+                                // A superseded version reads like the PDF: no controls.
+                                actions: isFrozen ? nil : reviewActions
                             )
                         }
                         if showInspector {
@@ -95,6 +117,10 @@ struct RefinementDetailView: View {
                     }
                 case .spec:
                     scrolling {
+                        if isFrozen {
+                            RefinementSpecCard(spec: report.effectiveSpec, showsCopy: true)
+                                .frame(maxWidth: 820, alignment: .leading)
+                        } else {
                         RefinementSpecPane(
                             report: report,
                             isGenerating: store.isGeneratingSpec(topic),
@@ -104,6 +130,7 @@ struct RefinementDetailView: View {
                             onShowRationale: { tab = .rationale }
                         )
                         .frame(maxWidth: 820, alignment: .leading)
+                        }
                     }
                 }
             } else if report == nil || isGenerating {
@@ -126,6 +153,14 @@ struct RefinementDetailView: View {
             // it unread by hand while it's open sticks.
             if report != nil, !isGenerating { store.markRead(topic) }
             generatedLine = report.map { RefinementReportLayout.generatedLine($0) }
+        }
+        .task(id: VersionKey(versions: lineStore.versions(of: topic), hasReport: report != nil)) {
+            await loadVersions()
+        }
+        .sheet(isPresented: Binding(get: { continueCandidates != nil }, set: { if !$0 { continueCandidates = nil } })) {
+            RefinementContinueSpecSheet(topic: topic, candidates: continueCandidates ?? []) { earlier in
+                continueSpec(from: earlier)
+            }
         }
         .sheet(isPresented: $showTicketSheet) {
             if let report {
@@ -215,6 +250,11 @@ struct RefinementDetailView: View {
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
+                    let versions = lineStore.versions(of: topic)
+                    if !versions.isEmpty {
+                        RefinementVersionStrip(versions: versions, current: topic.ref, topics: versionTopics, onSelect: onSelectTopic)
+                            .padding(.top, 2)
+                    }
                     Picker("", selection: $tab) {
                         ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
                     }
@@ -243,7 +283,7 @@ struct RefinementDetailView: View {
 
             if isGenerating {
                 Button("Cancel") { store.cancel(topic) }
-            } else if report != nil {
+            } else if report != nil, !isFrozen {
                 Button {
                     if report?.review?.hasWork == true {
                         confirmRegenerate = true
@@ -261,6 +301,10 @@ struct RefinementDetailView: View {
                 }
             }
 
+            if report != nil, !isGenerating {
+                versionsMenu
+            }
+
             if let report, !isGenerating {
                 RefinementStatusMenu(topic: topic)
                     .fixedSize()
@@ -268,7 +312,7 @@ struct RefinementDetailView: View {
 
                 Menu {
                     Button("Copy Full Report as Markdown") {
-                        copy(RefinementReportMarkdown.full(report, title: topic.feature, date: meeting.date))
+                        copy(RefinementReportMarkdown.full(report, title: exportTitle, date: meeting.date))
                     }
                     Button("Copy Spec as Markdown") {
                         copy(RefinementReportMarkdown.spec(report.effectiveSpec))
@@ -316,6 +360,34 @@ struct RefinementDetailView: View {
         if let exportMessage {
             NoticeBanner(systemImage: "exclamationmark.triangle.fill", tint: .orange, text: exportMessage) {
                 Button("Dismiss") { self.exportMessage = nil }
+            }
+        }
+        if let versionError {
+            NoticeBanner(systemImage: "exclamationmark.triangle.fill", tint: .orange, text: versionError) {
+                Button("Dismiss") { self.versionError = nil }
+            }
+        }
+        if let position, position.isSuperseded {
+            NoticeBanner(
+                systemImage: "lock.fill", tint: .teal,
+                text: "This is v\(position.number) of the spec. v\(position.number + 1) continues it, so this version is kept as it was."
+            ) {
+                if let latest = latestVersionTopic {
+                    Button("Open v\(position.count)") { onSelectTopic(latest) }
+                }
+            }
+        } else if let suggestion, position == nil, !isGenerating {
+            NoticeBanner(
+                systemImage: "square.stack.3d.up", tint: .teal,
+                text: "This looks like a later refinement of “\(suggestion.topic.feature)” from \(suggestion.topic.meeting.date.formatted(date: .abbreviated, time: .omitted))\(suggestion.deferredCount > 0 ? ", which deferred \(suggestion.deferredCount) criteri\(suggestion.deferredCount == 1 ? "on" : "a")" : ""). Make this report its next version?"
+            ) {
+                Button("Continue That Spec") {
+                    FeatureDiscovery.shared.markSeen("spec-versions")
+                    continueSpec(from: suggestion.topic)
+                }
+                    .buttonStyle(.borderedProminent)
+                Button("Choose Another…") { showContinuePicker() }
+                Button("Dismiss") { dismissSuggestion() }
             }
         }
         if !isGenerating, isStale {
@@ -377,6 +449,81 @@ struct RefinementDetailView: View {
         }
     }
 
+    // MARK: - Versions
+
+    @ViewBuilder
+    private var versionsMenu: some View {
+        let position = position
+        Menu {
+            if position == nil {
+                Button("Continue an Earlier Spec…") {
+                    FeatureDiscovery.shared.markSeen("spec-versions")
+                    showContinuePicker()
+                }
+            }
+            if let position, position.isSuperseded, let latest = latestVersionTopic {
+                Button("Open Latest Version (v\(position.count))") { onSelectTopic(latest) }
+            }
+            if let position, position.isLatest, position.index > 0 {
+                Button("Remove from Spec Versions", role: .destructive) { lineStore.removeVersion(topic) }
+            }
+        } label: {
+            Label(position.map { "v\($0.number)" } ?? "Versions", systemImage: "square.stack.3d.up")
+        }
+        .fixedSize()
+        .newFeatureBadge("spec-versions")
+        .help(position == nil
+              ? "Make this report the next version of an earlier spec"
+              : "Version \(position!.number) of \(position!.count) of this feature's spec")
+    }
+
+    private var latestVersionTopic: RefinementTopic? {
+        lineStore.versions(of: topic).last.flatMap { versionTopics[$0] }
+    }
+
+    /// "Upload limits — v2" on exports of a versioned spec.
+    private var exportTitle: String {
+        position.map { "\(topic.feature) — v\($0.number)" } ?? topic.feature
+    }
+
+    private func loadVersions() async {
+        var resolved: [RefinementReportRef: RefinementTopic] = [:]
+        for ref in lineStore.versions(of: topic) {
+            resolved[ref] = ref == topic.ref ? topic : RefinementTopicLookup.topic(for: ref, in: modelContext)
+        }
+        versionTopics = resolved
+        // Suggest only for a built report in no spec yet, once per report.
+        guard position == nil, report != nil, !dismissedSuggestionIDs.contains(topic.id) else {
+            suggestion = nil
+            return
+        }
+        suggestion = RefinementTopicLookup.candidates(for: topic, in: modelContext)
+            .first { $0.similarity >= RefinementSpecMatch.suggestionThreshold }
+    }
+
+    private func showContinuePicker() {
+        continueCandidates = RefinementTopicLookup.candidates(for: topic, in: modelContext)
+    }
+
+    private func continueSpec(from earlier: RefinementTopic) {
+        do {
+            try lineStore.continueSpec(topic, from: earlier)
+            suggestion = nil
+            versionError = nil
+        } catch {
+            versionError = error.localizedDescription
+        }
+    }
+
+    private var dismissedSuggestionIDs: Set<String> {
+        Set(dismissedSuggestions.split(separator: "\n").map(String.init))
+    }
+
+    private func dismissSuggestion() {
+        dismissedSuggestions = (dismissedSuggestionIDs.union([topic.id])).sorted().joined(separator: "\n")
+        suggestion = nil
+    }
+
     // MARK: - Export
 
     private func copy(_ markdown: String) {
@@ -387,7 +534,7 @@ struct RefinementDetailView: View {
     }
 
     private func save(_ report: RefinementReport) {
-        let title = topic.feature
+        let title = exportTitle
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.nameFieldStringValue = Self.suggestedFilename(title: title, date: meeting.date)
@@ -404,7 +551,7 @@ struct RefinementDetailView: View {
     }
 
     private func exportPDF(_ report: RefinementReport, scope: RefinementExportScope) {
-        let feature = topic.feature
+        let feature = exportTitle
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = Self.suggestedFilename(title: feature, date: meeting.date, suffix: scope == .full ? "refinement" : "spec", fileExtension: "pdf")
@@ -422,6 +569,12 @@ struct RefinementDetailView: View {
     nonisolated static func suggestedFilename(title: String, date: Date, suffix: String = "refinement", fileExtension: String = "md") -> String {
         ExportFilename.suggested(title: title, date: date, suffix: suffix, fileExtension: fileExtension)
     }
+}
+
+/// What the version strip and suggestion depend on.
+private struct VersionKey: Equatable {
+    let versions: [RefinementReportRef]
+    let hasReport: Bool
 }
 
 /// What the evidence sources depend on: which report, and which transcript.

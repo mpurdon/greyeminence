@@ -4,6 +4,33 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.58.0 — 2026-12-09
+
+**Refinements: a Deferred box, and specs with versions**
+- Acceptance criteria have a new **Deferred** box, between Could and
+  Won't, for what you want but not in this version. Won't still means
+  decided against, and goes in the spec as a non-goal. Deferred criteria
+  stay out of this version's criteria and get their own **Deferred to a
+  Later Version** list at the end of the spec.
+- A feature's spec can now have versions across meetings. When a later
+  meeting refines the same feature, choose **Versions → Continue an
+  Earlier Spec…** on its report, or accept the suggestion when the
+  feature names match. That report becomes v2 and starts with what v1
+  left behind. v1's deferred criteria arrive in To sort, so you decide
+  whether they're in this version. Its unanswered questions and its
+  constraints arrive too, still marked Confirmed or To verify. Anything
+  this meeting already said isn't added twice. Carried items are marked
+  "From v1".
+- Once v2 continues it, v1 is kept exactly as it was, so the original spec
+  stays readable. Its rationale and spec are shown without controls, and
+  it can't be regenerated. The **v1 → v2** strip under the title switches
+  between versions, and list rows show which version each report is.
+  Removing the latest version from the spec makes the one before it
+  editable again. Carried items you haven't touched go with it.
+- **Constraints & Assumptions now come before Decisions**, in the
+  rationale, the spec, exports and Jira tickets, since the decisions were
+  made with the constraints in mind.
+
 ## 0.57.10 — 2026-12-09
 
 **Bluetooth headphones no longer garble the other side of the call**
