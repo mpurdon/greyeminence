@@ -4,6 +4,18 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.57.10 — 2026-12-09
+
+**Bluetooth headphones no longer garble the other side of the call**
+- If Bluetooth headphones were already the default output when a recording
+  started, the other people in the meeting were recorded at the wrong speed
+  and none of it transcribed, with no error shown. Joining without them and
+  connecting them later worked. Headphones like these change their sample
+  rate when an app opens their microphone, and the capture followed them.
+  System audio capture now keeps time with the built-in speakers whatever
+  the output device, and the log warns if the rates ever disagree.
+  Contributed by Besendorfer.
+
 ## 0.57.9 — 2026-12-02
 
 **Release build fixes**
