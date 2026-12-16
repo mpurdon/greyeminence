@@ -1,0 +1,31 @@
+[project]
+name = "greyeminence"
+version = "0.1.0"
+description = "Local transcription + LLM Q&A. Linux + Windows."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "faster-whisper>=1.1",
+    "httpx>=0.27",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "python-multipart>=0.0.18",
+    "sqlmodel>=0.0.22",
+    # CUDA libraries for the GPU; there are no macOS wheels, and without a GPU they go unused.
+    "nvidia-cublas-cu12>=12.4; sys_platform != 'darwin'",
+    "nvidia-cudnn-cu12>=9.1; sys_platform != 'darwin'",
+    "numpy>=1.26",
+    "msal>=1.31",
+]
+
+[project.optional-dependencies]
+bedrock = ["boto3>=1.35"]
+dev = ["ruff>=0.7", "pytest>=8.3"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["greyeminence"]
