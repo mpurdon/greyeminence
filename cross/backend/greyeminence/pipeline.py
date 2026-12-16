@@ -23,7 +23,7 @@ from .capture import Segmenter, SourceCapture
 from .config import settings
 from .db import Meeting, Segment, session, utcnow
 from .notify import notify, open_url
-from .transcribe import SAMPLE_RATE, transcribe_array
+from .transcribe import SAMPLE_RATE, transcribe_array, wake_gpu_retry
 
 log = logging.getLogger("greyeminence")
 
@@ -320,6 +320,7 @@ class Manager:
         with self.lock:
             if self.live:
                 raise RuntimeError("A meeting is already recording")
+            wake_gpu_retry()
             title = title.strip()
             app = profile.name if profile else None
             with session() as s:
