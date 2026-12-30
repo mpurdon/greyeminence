@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Node / Bun
+node_modules/
+bun.lockb
+dist/
+.vite/
+
+# Local
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+.DS_Store
+
+# Model cache
+.cache/
+models/
+
+# Recorded meeting audio
+backend/data/

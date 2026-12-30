@@ -1,0 +1,25 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+
+default:
+    @just --list
+
+# Everything on one port (builds the UI if needed) — http://localhost:8000
+start:
+    ./start.sh
+
+# Install backend + frontend dependencies
+setup:
+    cd backend && uv sync
+    cd frontend && bun install
+
+# FastAPI backend (terminal 1) — http://localhost:8000
+backend:
+    cd backend && uv run uvicorn greyeminence.main:app --reload --port 8000
+
+# Vite dev server (terminal 2) — http://localhost:5173
+frontend:
+    cd frontend && bun run dev
+
+# Pull the default Ollama model (~23GB in VRAM; fits beside Whisper on a 32GB card)
+ollama-pull:
+    ollama pull qwen4:35b-a3b
