@@ -344,6 +344,7 @@
 		C76BD703410992B71FC6D826 /* TranscriptDeduplicatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C5B971BA7A249278231F3E4 /* TranscriptDeduplicatorTests.swift */; };
 		C8A09C98EF56FD84DB69494C /* TopicMapViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78A135EB98D0ABDEB1EE563 /* TopicMapViewModel.swift */; };
 		C9EBA7BFEBA1F4DAC059CAD7 /* KnowledgeLinksSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B931FA0292EE0DF9C7F8A19 /* KnowledgeLinksSection.swift */; };
+		CA0B74C34047552A3FBEEEEF /* ReProcessingStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9480319A560A90173FABCC59 /* ReProcessingStateTests.swift */; };
 		CA397207ABB9967B21A63E08 /* ContactPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1894E666B02691D0316570C /* ContactPicker.swift */; };
 		CA4874864F02421B714D8DC1 /* ScreenFrameTriage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3C88BFE844B872FBE04A11C /* ScreenFrameTriage.swift */; };
 		CA4D93E6FAEA9C013721DD8D /* AIPromptTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69AB1E3DF6577FB00871B539 /* AIPromptTemplates.swift */; };
@@ -679,6 +680,7 @@
 		92EF044B82FF46EA5AE42BB2 /* CallPromptBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallPromptBar.swift; sourceTree = "<group>"; };
 		93C28939DE9447A9DCE2636A /* TrajectorSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrajectorSettings.swift; sourceTree = "<group>"; };
 		946FE0E870C8BA5505B20264 /* HindsightReassignmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HindsightReassignmentTests.swift; sourceTree = "<group>"; };
+		9480319A560A90173FABCC59 /* ReProcessingStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReProcessingStateTests.swift; sourceTree = "<group>"; };
 		95EB0D12744B4FBA8E885657 /* TranscriptCorrectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCorrectionTests.swift; sourceTree = "<group>"; };
 		965F5EC84E04942699585F11 /* EmbeddingReindexController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddingReindexController.swift; sourceTree = "<group>"; };
 		97149F3BA600B75B86FBBC1A /* GeneralSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralSettingsView.swift; sourceTree = "<group>"; };
@@ -1223,6 +1225,7 @@
 				C8F2604B1D157082D739245E /* ReportPDFRendererTests.swift */,
 				E614551F4713935A1D662621 /* ReportRenderingTests.swift */,
 				A4D67C80EA9EAC8FC78FDEA0 /* ReProcessingQueuePolicyTests.swift */,
+				9480319A560A90173FABCC59 /* ReProcessingStateTests.swift */,
 				10EB50901BA8B076A9127A09 /* RichClipboardTests.swift */,
 				8970305B4F5AFF9BB7879D37 /* ScreenFrameAnalysisTests.swift */,
 				84BE139A07FD21E9FBF0F67A /* ScreenFrameRecoveryTests.swift */,
@@ -2227,6 +2230,7 @@
 				A402E804BD014AC8378BFFA0 /* MicRecoveryPolicyTests.swift in Sources */,
 				5AA5FE809D619FFB51E37A30 /* ModelAccessProbeTests.swift in Sources */,
 				834ED1A22D2D5D6496F850FF /* ReProcessingQueuePolicyTests.swift in Sources */,
+				CA0B74C34047552A3FBEEEEF /* ReProcessingStateTests.swift in Sources */,
 				E0A474408A6E22B3D64D14D8 /* RecordingMediaTests.swift in Sources */,
 				23773D39E601B456725A7894 /* RefinementConstraintTriageTests.swift in Sources */,
 				907C334A42FDE917E9AA334E /* RefinementDeferredCriteriaTests.swift in Sources */,
@@ -2356,14 +2360,14 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 20261230131448;
+				CURRENT_PROJECT_VERSION = 20261230153632;
 				DEVELOPMENT_TEAM = YR87TCS6NH;
 				INFOPLIST_FILE = GreyEminence/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.60.0;
+				MARKETING_VERSION = 0.60.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.greyeminence.app;
 				PRODUCT_NAME = "Grey Eminence";
 				SDKROOT = macosx;
@@ -2380,14 +2384,14 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 20261230131448;
+				CURRENT_PROJECT_VERSION = 20261230153632;
 				DEVELOPMENT_TEAM = YR87TCS6NH;
 				INFOPLIST_FILE = GreyEminence/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.60.0;
+				MARKETING_VERSION = 0.60.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.greyeminence.app;
 				PRODUCT_NAME = "Grey Eminence";
 				SDKROOT = macosx;

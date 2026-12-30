@@ -4,6 +4,12 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.60.1 — 2026-12-30
+
+- Meetings whose re-processing failed are searchable again. The launch
+  sweep skipped them for good and hid **Index for search** in their header,
+  so rebuilding the index left them out.
+
 ## 0.60.0 — 2026-12-30
 
 **Search: Cohere Embed v4**

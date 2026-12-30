@@ -207,7 +207,7 @@ struct MeetingHeaderBar: View {
     private var shouldShowIndexButton: Bool {
         guard meeting.status == .completed,
               !meeting.segments.isEmpty,
-              meeting.reProcessingState == nil,
+              !meeting.isReProcessing,
               let count = indexedRecordCount else { return false }
         return count == 0
     }

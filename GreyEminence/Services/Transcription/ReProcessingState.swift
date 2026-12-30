@@ -60,3 +60,16 @@ struct StatusPill: View {
             .foregroundStyle(tint)
     }
 }
+
+extension Meeting {
+    /// A re-processing job owns this meeting's transcript right now.
+    ///
+    /// Not the same as `reProcessingState != nil`: `failed` stays set until
+    /// someone retries, possibly forever, and the transcript is settled the
+    /// whole time. Search indexing used to test for nil, which left those
+    /// meetings out of the index permanently.
+    var isReProcessing: Bool {
+        guard let state = reProcessingState.flatMap(ReProcessingState.init(rawValue:)) else { return false }
+        return state != .failed
+    }
+}

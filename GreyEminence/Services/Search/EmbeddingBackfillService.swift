@@ -60,7 +60,7 @@ enum EmbeddingBackfillService {
         var missing: [Meeting] = []
         for (index, meeting) in meetings.enumerated() {
             if index % 10 == 0 { await Task.yield() }
-            guard meeting.status == .completed, meeting.reProcessingState == nil else { continue }
+            guard meeting.status == .completed, !meeting.isReProcessing else { continue }
 
             let present = counts[meeting.id] ?? 0
             if present == 0 {
@@ -107,7 +107,7 @@ enum EmbeddingBackfillService {
                 // tombstoned meeting accesses lazy SwiftData properties
                 // that will trap.
                 defer { coordinator.setProgress(completed: index + 1, total: missing.count) }
-                guard meeting.reProcessingState == nil else { continue }
+                guard !meeting.isReProcessing else { continue }
                 let result = await indexer.index(meeting)
                 guard result.isTotalFailure else {
                     consecutiveFailures = 0
