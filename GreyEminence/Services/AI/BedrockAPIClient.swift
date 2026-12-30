@@ -66,13 +66,32 @@ struct BedrockAPIClient: AIClient, Sendable {
         messages: [Message],
         maxTokens: Int
     ) async throws -> String {
+        try await ThinkingNegotiator.run(
+            model: modelIdentifier,
+            rejection: { error in
+                guard case BedrockAPIError.httpError(400, let body) = error else { return nil }
+                return body
+            },
+            attempt: { mode in
+                try await send(system: system, messages: messages, maxTokens: maxTokens, mode: mode)
+            }
+        )
+    }
+
+    private func send(
+        system: String,
+        messages: [Message],
+        maxTokens: Int,
+        mode: ThinkingMode
+    ) async throws -> String {
         let blocks = messages.flatMap(\.content)
         let body = RequestBody(
             anthropic_version: "bedrock-2023-05-31",
-            max_tokens: maxTokens,
+            max_tokens: mode.maxTokens(forAnswer: maxTokens),
             system: SystemPromptBlock.cached(system),
             messages: messages,
-            thinking: .disabled
+            thinking: mode.thinking,
+            output_config: mode.outputConfig
         )
 
         let bodyData = try JSONEncoder().encode(body)
@@ -158,7 +177,9 @@ struct BedrockAPIClient: AIClient, Sendable {
         let max_tokens: Int
         let system: [SystemPromptBlock]
         let messages: [Message]
-        let thinking: ThinkingConfig
+        /// Nil fields are left out of the JSON.
+        let thinking: ThinkingConfig?
+        let output_config: OutputConfig?
     }
 
     private struct Message: Encodable {

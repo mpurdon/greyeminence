@@ -58,7 +58,7 @@ enum AIAccountChoice: Equatable, Sendable {
 }
 
 /// A slot's choice followed to an actual profile and region.
-struct ResolvedAIAccount: Equatable, Sendable {
+struct ResolvedAIAccount: Hashable, Sendable {
     let profile: String
     let region: String
     /// True when the chain ended at Settings → AI — the account whose

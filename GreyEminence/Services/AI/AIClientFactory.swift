@@ -19,23 +19,26 @@ enum AIClientFactory {
     static func makeFrameAnalysisClient() async throws -> (any AIClient)? {
         let providerRaw = UserDefaults.standard.string(forKey: "aiProvider") ?? "anthropic"
         let provider = AIProvider(rawValue: providerRaw) ?? .anthropic
-        let mainModel = AIModelCatalog.mainModel
+        let account = AIAccountSettings.resolved(for: .frameAnalysis)
+        let choice = frameAnalysisChoice(provider: provider, account: account)
+        if choice.fellBackToMainModel {
+            LogManager.send("Frame analysis using main model \(choice.model): no Haiku inference profile in trajector settings", category: .screen)
+        }
+        return try await makeClient(provider: provider, model: choice.model, account: account)
+    }
 
+    /// The frame-analysis model as it resolves on `account`.
+    static func frameAnalysisChoice(provider: AIProvider, account: ResolvedAIAccount) -> FrameAnalysisModelChoice {
         // No trajector settings at all means the main model also runs on
         // foundation IDs, so Haiku's foundation ID is equally reachable. So
         // is it on a non-master account, where the ARNs never apply.
-        let account = AIAccountSettings.resolved(for: .frameAnalysis)
         let trajector = account.isMaster ? TrajectorSettings.load() : nil
-        let choice = frameAnalysisModel(
+        return frameAnalysisModel(
             preferred: ScreenShareSettings.frameAnalysisModel,
-            mainModel: mainModel,
+            mainModel: AIModelCatalog.mainModel,
             provider: provider,
             haikuProfileAvailable: trajector == nil || trajector?.haikuModel != nil
         )
-        if choice.fellBackToMainModel {
-            LogManager.send("Frame analysis using main model \(mainModel): no Haiku inference profile in trajector settings", category: .screen)
-        }
-        return try await makeClient(provider: provider, model: choice.model, account: account)
     }
 
     /// Haiku, for small high-volume text jobs like sorting topics into

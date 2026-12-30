@@ -63,13 +63,32 @@ struct ClaudeAPIClient: AIClient, Sendable {
         messages: [Message],
         maxTokens: Int
     ) async throws -> String {
+        try await ThinkingNegotiator.run(
+            model: modelIdentifier,
+            rejection: { error in
+                guard case ClaudeAPIError.apiError(400, let message) = error else { return nil }
+                return message
+            },
+            attempt: { mode in
+                try await send(system: system, messages: messages, maxTokens: maxTokens, mode: mode)
+            }
+        )
+    }
+
+    private func send(
+        system: String,
+        messages: [Message],
+        maxTokens: Int,
+        mode: ThinkingMode
+    ) async throws -> String {
         let blocks = messages.flatMap(\.content)
         let body = RequestBody(
             model: model,
-            max_tokens: maxTokens,
+            max_tokens: mode.maxTokens(forAnswer: maxTokens),
             system: SystemPromptBlock.cached(system),
             messages: messages,
-            thinking: .disabled
+            thinking: mode.thinking,
+            output_config: mode.outputConfig
         )
 
         let request = try buildRequest(body: body)
@@ -162,7 +181,9 @@ struct ClaudeAPIClient: AIClient, Sendable {
         let max_tokens: Int
         let system: [SystemPromptBlock]
         let messages: [Message]
-        let thinking: ThinkingConfig
+        /// Nil fields are left out of the JSON.
+        let thinking: ThinkingConfig?
+        let output_config: OutputConfig?
     }
 
     private struct Message: Encodable {

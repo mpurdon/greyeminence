@@ -9,14 +9,63 @@ import SwiftUI
 struct AIAccountPicker: View {
     let slot: AIAccountSlot
     let profiles: [AWSCredentialLoader.ProfileInfo]
+    /// The model this feature calls. Accounts that can't call it are left out
+    /// of the list and named underneath with the reason.
+    let probe: ModelAccessProbe
+    var onRefresh: () -> Void
     /// Called after any change, so the host can clear a stale test result.
     var onChange: () -> Void = {}
 
     @State private var choiceRaw = AIAccountChoice.master.storedValue
     @State private var regionRaw = ""
+    @State private var checker = ModelAccessChecker()
+    @State private var refreshCount = 0
+    @State private var checkedRefreshCount = 0
 
     private var usableProfiles: [AWSCredentialLoader.ProfileInfo] {
         profiles.filter(\.isSupported)
+    }
+
+    /// The account a profile would give this feature if it were picked now.
+    private func account(for info: AWSCredentialLoader.ProfileInfo) -> ResolvedAIAccount {
+        if choice == .profile(info.name) { return resolved }
+        return ResolvedAIAccount(profile: info.name, region: info.region ?? master.region, isMaster: false)
+    }
+
+    private func access(for account: ResolvedAIAccount) -> ModelAccess? {
+        checker.access(for: account, probe: probe)
+    }
+
+    /// Everything not known to be a dead end. The current selection stays
+    /// listed whatever its state: a picker whose value has no row shows blank.
+    private var listedProfiles: [AWSCredentialLoader.ProfileInfo] {
+        usableProfiles.filter {
+            choice == .profile($0.name) || access(for: account(for: $0))?.isUnavailable != true
+        }
+    }
+
+    private var rejectedProfiles: [(name: String, reason: String)] {
+        usableProfiles.compactMap { info in
+            guard let access = access(for: account(for: info)), access.isUnavailable else { return nil }
+            return (info.name, access.reason ?? "")
+        }
+    }
+
+    private struct CheckRequest: Equatable {
+        let probeKey: String
+        let accounts: [ResolvedAIAccount]
+        let refreshCount: Int
+    }
+
+    private var checkRequest: CheckRequest {
+        var accounts: [ResolvedAIAccount] = [master]
+        for slot in AIAccountSlot.allCases {
+            accounts.append(AIAccountSettings.resolved(for: slot))
+        }
+        for info in usableProfiles {
+            accounts.append(account(for: info))
+        }
+        return CheckRequest(probeKey: probe.key, accounts: accounts, refreshCount: refreshCount)
     }
 
     private var unusableProfiles: [AWSCredentialLoader.ProfileInfo] {
@@ -46,20 +95,29 @@ struct AIAccountPicker: View {
             choiceRaw = AIAccountSettings.choice(for: slot).storedValue
             regionRaw = AIAccountSettings.regionOverride(for: slot) ?? ""
         }
+        .task(id: checkRequest) {
+            // Settles the burst of changes as the pane loads, and typing in
+            // the ARN field.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            let force = refreshCount != checkedRefreshCount
+            checkedRefreshCount = refreshCount
+            await checker.check(checkRequest.accounts, with: probe, force: force)
+        }
     }
 
     @ViewBuilder
     private var controls: some View {
         Picker("AWS account", selection: $choiceRaw) {
-            Text("Main AI account (\(master.profile))").tag(AIAccountChoice.master.storedValue)
+            Text("Main AI account (\(master.profile))\(suffix(for: master))").tag(AIAccountChoice.master.storedValue)
             ForEach(AIAccountSlot.allCases.filter { $0 != slot }) { other in
                 let target = AIAccountSettings.resolved(for: other)
-                Text("Same as \(other.displayName.lowercased()) (\(target.profile))")
+                Text("Same as \(other.displayName.lowercased()) (\(target.profile))\(suffix(for: target))")
                     .tag(AIAccountChoice.sameAs(other).storedValue)
             }
             Divider()
-            ForEach(usableProfiles) { info in
-                Text("\(info.name) — \(info.kind.reason)").tag(AIAccountChoice.profile(info.name).storedValue)
+            ForEach(listedProfiles) { info in
+                Text("\(info.name) — \(info.kind.reason)\(suffix(for: account(for: info)))").tag(AIAccountChoice.profile(info.name).storedValue)
             }
         }
         .onChange(of: choiceRaw) { _, raw in
@@ -95,10 +153,36 @@ struct AIAccountPicker: View {
         }
 
         LabeledContent("Uses") {
-            Text("\(resolved.profile) · \(resolved.region)")
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text("\(resolved.profile) · \(resolved.region)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                ModelAccessLabel(access: access(for: resolved), modelName: probe.modelName)
+            }
         }
+
+        HStack(spacing: 8) {
+            Button {
+                // ~/.aws is edited outside this app — by the AWS CLI, by a
+                // credential manager, by hand — so the list has to be
+                // re-readable without relaunching.
+                onRefresh()
+                refreshCount += 1
+                onChange()
+            } label: {
+                Label("Refresh accounts", systemImage: "arrow.clockwise")
+            }
+            .disabled(checker.isChecking)
+            .help("Re-read ~/.aws and send each account one tiny request to see whether it can call \(probe.modelName)")
+            if checker.isChecking {
+                ProgressView().controlSize(.small)
+                Text("Checking which accounts can call \(probe.modelName)…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        RejectedAccountsText(rejected: rejectedProfiles, modelName: probe.modelName)
 
         if let helper = helperCommand {
             HStack(spacing: 8) {
@@ -119,6 +203,10 @@ struct AIAccountPicker: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func suffix(for account: ResolvedAIAccount) -> String {
+        ModelAccessLabel.menuSuffix(access(for: account))
     }
 
     // MARK: - Credential helpers
@@ -146,5 +234,56 @@ struct AIAccountPicker: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         AWSCredentialLoader.persistHelperAccess(to: url)
         onChange()
+    }
+}
+
+/// One account's verdict, beside the account it belongs to.
+struct ModelAccessLabel: View {
+    let access: ModelAccess?
+    let modelName: String
+
+    var body: some View {
+        switch access {
+        case .callable:
+            Label("Can call \(modelName)", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .unavailable(let reason):
+            Label("Can't call \(modelName): \(reason)", systemImage: "xmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        case .unknown(let reason):
+            Label("Couldn't check: \(reason)", systemImage: "questionmark.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    /// For menu rows, which show text only. Callable is the expected state,
+    /// so it goes unmarked.
+    static func menuSuffix(_ access: ModelAccess?) -> String {
+        switch access {
+        case .callable, nil: ""
+        case .unavailable(let reason): " — can't use: \(reason)"
+        case .unknown: " — not checked"
+        }
+    }
+}
+
+/// Where the accounts missing from a picker went. Dropping them silently
+/// would read as the app failing to find them.
+struct RejectedAccountsText: View {
+    let rejected: [(name: String, reason: String)]
+    let modelName: String
+
+    var body: some View {
+        if !rejected.isEmpty {
+            Text("Can't call \(modelName): \(rejected.map { "\($0.name) (\($0.reason))" }.joined(separator: ", ")).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
     }
 }

@@ -22,7 +22,7 @@ struct AskSettingsView: View {
     /// pays — chosen in Settings → AI, alongside every other model.
     private var methodSummary: String {
         switch provider {
-        case .titan, .cohere:
+        case .titan, .cohere, .cohereV4:
             let account = AIAccountSettings.resolved(for: .embeddings)
             return "\(provider.shortLabel) via \(account.profile) · \(account.region)"
         case .nlEmbedding, .voyage:

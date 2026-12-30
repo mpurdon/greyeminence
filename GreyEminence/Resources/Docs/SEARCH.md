@@ -38,6 +38,16 @@ minutes rather than an hour and rarely runs into rate limits.
 It distinguishes *stored text* from *search queries* — a real advantage for
 retrieval that the other options don't have.
 
+Cohere v3 isn't offered in every region. It is in us-east-1 but not us-east-2, where
+the test reports *"The provided model identifier is invalid."* Use v4 there.
+
+### AWS Bedrock — Cohere Embed v4
+
+The newer Cohere model. Same 96 passages per request and the same split between
+stored text and search queries, and it reads much longer passages. It runs
+through Bedrock's cross-region inference profiles, so it works from us-east-2.
+From a US region, requests stay in the US. Costs slightly more than v3.
+
 ### AWS Bedrock — Titan Text Embeddings V2
 
 Also a real encoder, and a reasonable choice. The catch is that Titan accepts
@@ -69,7 +79,14 @@ Ask reads `~/.aws/config` and `~/.aws/credentials`. Two kinds of profile work:
 Profiles the app can't authenticate as are listed underneath the picker with
 the reason, rather than being offered and failing later.
 
-If you edit `~/.aws` while the app is open, press **Refresh profiles**.
+Loading credentials isn't enough, so the app also sends each account one tiny
+request for the selected model. Accounts that can't call it are left out of the
+picker and named underneath with the reason: the role isn't allowed, the
+sign-in expired, or the region doesn't offer the model. An account the app
+couldn't get an answer for stays in the list.
+
+If you edit `~/.aws` while the app is open, or sign in again, press **Refresh
+accounts** to repeat the check.
 
 The first time, the app needs permission to read `~/.aws` at all — use
 **Locate** in *Settings → AI* to point it there.
@@ -149,13 +166,17 @@ profiles don't count — see the table above. Check that *Settings → AI* has b
 pointed at your `~/.aws` directory.
 
 **"SSO token expired."**
-Run `aws sso login --profile <name>` in a terminal, then **Refresh profiles**.
+Run `aws sso login --profile <name>` in a terminal, then **Refresh accounts**.
 SSO sessions typically last a day.
 
 **"not authorized to perform: bedrock:InvokeModel"**
 The account can reach Bedrock but this role may not use that model. Either
 enable it for the role, use a different account, or — if your organisation uses
 inference profiles — paste the profile ARN.
+
+**"The provided model identifier is invalid"**
+The model isn't offered in that region. Choose another region for the account,
+or a method the region has, such as Cohere v4 in us-east-2.
 
 **"Too many requests"**
 Rate limiting. The app retries with a widening pause and reduces how many

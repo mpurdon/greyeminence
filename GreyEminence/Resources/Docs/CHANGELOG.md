@@ -4,6 +4,30 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.60.0 — 2026-12-30
+
+**Search: Cohere Embed v4**
+- Added Cohere Embed v4 as a search method. Unlike v3, it can be used from
+  us-east-2, so search can run on an account in that region. Choose it in
+  Settings → AI → Search embeddings. Switching rebuilds the index, because
+  vectors from different models can't be compared.
+- When a region doesn't offer the chosen Cohere model, the error now says
+  so. Bedrock's own message only calls the model identifier invalid.
+
+**Works with the 5.5 Claude models**
+- Meeting analysis and everything else that uses Claude now works with
+  Sonnet 5.5 and Opus 5.5. Both reject the way the app asked earlier models
+  not to think before answering, so every request would have failed. The app
+  now uses the form each model accepts. Opus 5.5 always thinks a little, so
+  it runs at low effort with a higher output limit.
+
+**AWS accounts are checked before they're offered**
+- The account pickers in Settings → AI now list only accounts that can call
+  the selected model. Each account is sent one tiny request when the pane
+  opens or you press **Refresh accounts**. The ones that can't are named
+  underneath with the reason. This covers the main AI account, screen-frame
+  analysis and search embeddings.
+
 ## 0.59.0 — 2026-12-11
 
 **Experiment: Voice Dynamics**

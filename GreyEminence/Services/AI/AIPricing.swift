@@ -19,6 +19,7 @@ struct AIPricing: Sendable, Equatable {
     /// Bedrock embedding models, US regions, September 2026. Input only —
     /// an embedding has no output tokens.
     static let cohereEmbed = AIPricing(inputPerMTok: 0.10, outputPerMTok: 0)
+    static let cohereEmbedV4 = AIPricing(inputPerMTok: 0.12, outputPerMTok: 0)
     static let titanEmbed = AIPricing(inputPerMTok: 0.02, outputPerMTok: 0)
 
     /// Map a stored model identifier to a price family. Identifiers usually
@@ -32,6 +33,7 @@ struct AIPricing: Sendable, Equatable {
         if lower.contains("haiku") { return .haiku }
         if lower.contains("sonnet") { return .sonnet }
         if lower.contains("opus") { return .opus }
+        if lower.contains("cohere.embed-v4") { return .cohereEmbedV4 }
         if lower.contains("cohere.embed") { return .cohereEmbed }
         if lower.contains("titan-embed") { return .titanEmbed }
 

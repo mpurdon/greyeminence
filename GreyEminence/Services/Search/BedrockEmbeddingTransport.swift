@@ -193,7 +193,8 @@ enum BedrockEmbeddingAccount {
         switch provider {
         case .titan: published = settings?.titanEmbedModel
         case .cohere: published = settings?.cohereEmbedModel
-        case .nlEmbedding, .voyage: published = nil
+        // The shared settings file's Cohere slot is a v3 ARN.
+        case .cohereV4, .nlEmbedding, .voyage: published = nil
         }
         return nonEmpty(published) ?? foundation
     }

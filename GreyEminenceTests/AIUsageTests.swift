@@ -62,6 +62,7 @@ final class AIUsageTests: XCTestCase {
     func testEmbeddingModelsArePricedInputOnly() {
         // The identifiers the embedding services actually store.
         XCTAssertEqual(AIPricing.family(forModelIdentifier: "bedrock:cohere.embed-english-v3:1024", settings: nil), .cohereEmbed)
+        XCTAssertEqual(AIPricing.family(forModelIdentifier: "bedrock:cohere.embed-v4:0:1024", settings: nil), .cohereEmbedV4)
         XCTAssertEqual(AIPricing.family(forModelIdentifier: "bedrock:amazon.titan-embed-text-v2:0:1024", settings: nil), .titanEmbed)
         XCTAssertNil(AIPricing.family(forModelIdentifier: "apple-nlembedding-sentence-en-chunked-v1", settings: nil))
         // A 40,000-chunk reindex at ~130 tokens a chunk ≈ 5.2M tokens ≈ $0.52.

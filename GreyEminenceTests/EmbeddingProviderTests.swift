@@ -260,7 +260,7 @@ final class SearchHelpDocTests: XCTestCase {
 
     func testGuideExplainsWhichAWSProfilesWork() throws {
         let text = try guideText()
-        for topic in ["SSO", "credential_process", "role_arn", "Refresh profiles"] {
+        for topic in ["SSO", "credential_process", "role_arn", "Refresh accounts"] {
             XCTAssertTrue(text.contains(topic), "the guide should cover \(topic)")
         }
     }

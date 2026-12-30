@@ -68,6 +68,50 @@ final class CohereEmbeddingTests: XCTestCase {
         )
     }
 
+    // MARK: - v4
+
+    func testV4GoesThroughAnInferenceProfileInItsOwnGeography() {
+        // us-east-2 rejects the bare v4 id outright.
+        let v4 = CohereEmbeddingService.Model.v4
+        XCTAssertEqual(v4.invocationID(region: "us-east-2"), "us.cohere.embed-v4:0")
+        XCTAssertEqual(v4.invocationID(region: "eu-west-1"), "eu.cohere.embed-v4:0")
+        XCTAssertEqual(
+            CohereEmbeddingService.Model.englishV3.invocationID(region: "us-east-1"),
+            "cohere.embed-english-v3"
+        )
+    }
+
+    func testV4IdentifierIsIndependentOfRegion() {
+        // Vectors from the same model are comparable wherever it ran; putting
+        // the route in the identifier would force a pointless rebuild.
+        let east = CohereEmbeddingService(model: .v4, region: "us-east-2", profile: "x")
+        let west = CohereEmbeddingService(model: .v4, region: "eu-west-1", profile: "x")
+        XCTAssertEqual(east.modelIdentifier, "bedrock:cohere.embed-v4:0:1024")
+        XCTAssertEqual(east.modelIdentifier, west.modelIdentifier)
+    }
+
+    func testV4RequestAsksForTheWidthInItsIdentifier() throws {
+        // v4 defaults to 1536; leaving the width out would store vectors that
+        // contradict their own identifier.
+        let json = try body(.v4, purpose: .query)
+        XCTAssertEqual(json["output_dimension"] as? Int, CohereEmbeddingService.dimensions)
+        XCTAssertEqual(json["embedding_types"] as? [String], ["float"])
+        XCTAssertEqual(json["input_type"] as? String, "search_query")
+        XCTAssertEqual(json["truncate"] as? String, "RIGHT")
+    }
+
+    func testV3RequestOmitsV4Fields() throws {
+        let json = try body(.englishV3, purpose: .document)
+        XCTAssertEqual(Set(json.keys), ["texts", "input_type", "truncate"])
+        XCTAssertEqual(json["input_type"] as? String, "search_document")
+        XCTAssertEqual(json["truncate"] as? String, "END")
+    }
+
+    private func body(_ model: CohereEmbeddingService.Model, purpose: EmbeddingPurpose) throws -> [String: Any] {
+        let data = try CohereEmbeddingService.requestBody(model: model, texts: ["a"], purpose: purpose)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
     // MARK: - Empty input
 
     func testEmptyTextsGetNilWithoutShiftingTheirNeighbours() async {

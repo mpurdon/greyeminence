@@ -7,14 +7,20 @@ import SwiftData
 struct FrameAnalysisModelSection: View {
     let profiles: [AWSCredentialLoader.ProfileInfo]
     let isBedrock: Bool
+    var onRefreshProfiles: () -> Void
 
     @AppStorage(ScreenShareSettings.frameAnalysisModelKey) private var frameAnalysisModel = ScreenShareSettings.defaultFrameAnalysisModel
     @AppStorage(ScreenShareSettings.analysisEnabledKey) private var analysisEnabled = true
     private var navigation = SettingsNavigation.shared
 
-    init(profiles: [AWSCredentialLoader.ProfileInfo], isBedrock: Bool) {
+    init(
+        profiles: [AWSCredentialLoader.ProfileInfo],
+        isBedrock: Bool,
+        onRefreshProfiles: @escaping () -> Void
+    ) {
         self.profiles = profiles
         self.isBedrock = isBedrock
+        self.onRefreshProfiles = onRefreshProfiles
     }
 
     var body: some View {
@@ -28,7 +34,12 @@ struct FrameAnalysisModelSection: View {
                 .foregroundStyle(.secondary)
 
             if isBedrock {
-                AIAccountPicker(slot: .frameAnalysis, profiles: profiles)
+                AIAccountPicker(
+                    slot: .frameAnalysis,
+                    profiles: profiles,
+                    probe: .frameAnalysis(preferred: frameAnalysisModel),
+                    onRefresh: onRefreshProfiles
+                )
             }
 
             HStack(spacing: 4) {
@@ -83,10 +94,6 @@ struct EmbeddingModelSection: View {
         EmbeddingProvider(rawValue: embeddingProviderRaw) ?? .nlEmbedding
     }
 
-    private var isBedrockMethod: Bool {
-        provider == .titan || provider == .cohere
-    }
-
     var body: some View {
         Section {
             Picker("Method", selection: $embeddingProviderRaw) {
@@ -116,8 +123,13 @@ struct EmbeddingModelSection: View {
                     .foregroundStyle(.orange)
             }
 
-            if isBedrockMethod {
-                AIAccountPicker(slot: .embeddings, profiles: profiles) { test = nil }
+            if let probe = ModelAccessProbe.embedding(provider) {
+                AIAccountPicker(
+                    slot: .embeddings,
+                    profiles: profiles,
+                    probe: probe,
+                    onRefresh: onRefreshProfiles
+                ) { test = nil }
 
                 // Blank is the common case; an org that scopes its role to
                 // profile ARNs cannot invoke the bare foundation id at all,
@@ -136,17 +148,6 @@ struct EmbeddingModelSection: View {
                         Task { await testConnection() }
                     }
                     .disabled(isTesting)
-
-                    Button {
-                        // ~/.aws is edited outside this app — by the AWS CLI,
-                        // by a credential manager, by hand — so the list has
-                        // to be re-readable without relaunching.
-                        onRefreshProfiles()
-                        test = nil
-                    } label: {
-                        Label("Refresh profiles", systemImage: "arrow.clockwise")
-                    }
-                    .help("Re-read ~/.aws/config and ~/.aws/credentials")
 
                     switch test {
                     case .success(let detail):
@@ -215,6 +216,8 @@ struct EmbeddingModelSection: View {
             "Runs through Bedrock on the account selected above. Roughly 5.4M tokens for a full index — about a dime at Titan's rate — but one request per chunk, so tens of thousands of round trips. Test the connection first."
         case .cohere:
             "Runs through Bedrock on the account selected above, 96 chunks per request — a few hundred round trips rather than tens of thousands. Roughly 5.4M tokens for a full index, about fifty cents. Test the connection first."
+        case .cohereV4:
+            "Runs through Bedrock on the account selected above, 96 chunks per request — a few hundred round trips. Roughly 5.4M tokens for a full index, about sixty-five cents. Test the connection first."
         case .voyage:
             "Not available."
         }

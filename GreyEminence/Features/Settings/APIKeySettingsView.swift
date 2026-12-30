@@ -22,6 +22,9 @@ struct APIKeySettingsView: View {
     /// account pickers below so the file is read once per refresh.
     @State private var describedProfiles: [AWSCredentialLoader.ProfileInfo] = []
     @State private var tab: AISettingsTab = .account
+    @State private var mainChecker = ModelAccessChecker()
+    @State private var mainRefreshCount = 0
+    @State private var mainCheckedRefreshCount = 0
     private var navigation = SettingsNavigation.shared
 
     init() {}
@@ -57,7 +60,9 @@ struct APIKeySettingsView: View {
                 case .meetingAnalysis:
                     modelSection
                 case .screenFrames:
-                    FrameAnalysisModelSection(profiles: describedProfiles, isBedrock: !isAnthropic)
+                    FrameAnalysisModelSection(profiles: describedProfiles, isBedrock: !isAnthropic) {
+                        refreshAWSProfiles()
+                    }
                 case .search:
                     EmbeddingModelSection(profiles: describedProfiles) {
                         refreshAWSProfiles()
@@ -183,6 +188,54 @@ struct APIKeySettingsView: View {
 
     // MARK: - Bedrock
 
+    private struct MainCheckRequest: Equatable {
+        let probeKey: String
+        let accounts: [ResolvedAIAccount]
+        let refreshCount: Int
+    }
+
+    private var mainProbe: ModelAccessProbe { .mainModel(AIModelCatalog.canonical(selectedModel)) }
+
+    private var mainCheckRequest: MainCheckRequest {
+        MainCheckRequest(
+            probeKey: mainProbe.key,
+            accounts: checkableMainProfiles.map(mainAccount(for:)),
+            refreshCount: mainRefreshCount
+        )
+    }
+
+    private var checkableMainProfiles: [String] {
+        availableProfiles.filter { name in
+            describedProfiles.first { $0.name == name }?.isSupported ?? false
+        }
+    }
+
+    /// The account a profile would be if picked: the current one uses the
+    /// region shown below it, any other brings its own.
+    private func mainAccount(for profile: String) -> ResolvedAIAccount {
+        let own = describedProfiles.first { $0.name == profile }?.region
+        let region = profile == awsProfile ? awsRegion : (own ?? awsRegion)
+        return ResolvedAIAccount(profile: profile, region: region, isMaster: true)
+    }
+
+    private func mainAccess(for profile: String) -> ModelAccess? {
+        if let info = describedProfiles.first(where: { $0.name == profile }), !info.isSupported {
+            return .unavailable(info.kind.reason)
+        }
+        return mainChecker.access(for: mainAccount(for: profile), probe: mainProbe)
+    }
+
+    private var listedMainProfiles: [String] {
+        availableProfiles.filter { $0 == awsProfile || mainAccess(for: $0)?.isUnavailable != true }
+    }
+
+    private var rejectedMainProfiles: [(name: String, reason: String)] {
+        availableProfiles.compactMap { name in
+            guard let access = mainAccess(for: name), access.isUnavailable else { return nil }
+            return (name, access.reason ?? "")
+        }
+    }
+
     private var bedrockSection: some View {
         Section {
             HStack {
@@ -209,9 +262,16 @@ struct APIKeySettingsView: View {
                         .font(.caption)
                 } else {
                     Picker("AWS Profile", selection: $awsProfile) {
-                        ForEach(availableProfiles, id: \.self) { profile in
-                            Text(profile).tag(profile)
+                        ForEach(listedMainProfiles, id: \.self) { profile in
+                            Text(profile + ModelAccessLabel.menuSuffix(mainAccess(for: profile))).tag(profile)
                         }
+                    }
+                    .task(id: mainCheckRequest) {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        guard !Task.isCancelled else { return }
+                        let force = mainRefreshCount != mainCheckedRefreshCount
+                        mainCheckedRefreshCount = mainRefreshCount
+                        await mainChecker.check(mainCheckRequest.accounts, with: mainProbe, force: force)
                     }
                     .onChange(of: awsProfile) {
                         if let detectedRegion = AWSCredentialLoader.loadRegion(profile: awsProfile) {
@@ -219,6 +279,27 @@ struct APIKeySettingsView: View {
                         }
                         validationResult = nil
                     }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            refreshAWSProfiles()
+                            mainRefreshCount += 1
+                        } label: {
+                            Label("Refresh accounts", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(mainChecker.isChecking)
+                        .help("Re-read ~/.aws and send each account one tiny request to see whether it can call \(mainProbe.modelName)")
+                        if mainChecker.isChecking {
+                            ProgressView().controlSize(.small)
+                            Text("Checking which accounts can call \(mainProbe.modelName)…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ModelAccessLabel(access: mainAccess(for: awsProfile), modelName: mainProbe.modelName)
+                        }
+                    }
+
+                    RejectedAccountsText(rejected: rejectedMainProfiles, modelName: mainProbe.modelName)
                 }
             }
 

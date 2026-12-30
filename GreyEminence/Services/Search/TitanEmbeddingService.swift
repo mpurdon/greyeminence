@@ -18,7 +18,7 @@ final class TitanEmbeddingService: EmbeddingService, @unchecked Sendable {
     /// 34,000-record index, which is acceptable for the quality.
     static let dimensions = 1024
 
-    private static let modelID = "amazon.titan-embed-text-v2:0"
+    static let modelID = "amazon.titan-embed-text-v2:0"
 
     /// Baked into the identifier because it's part of the vector's meaning:
     /// records embedded at a different width can't be compared, and the
