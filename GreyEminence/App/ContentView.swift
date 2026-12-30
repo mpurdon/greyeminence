@@ -93,6 +93,17 @@ struct ContentView: View {
     var recordingViewModel: RecordingViewModel
     var interviewRecordingViewModel: InterviewRecordingViewModel
 
+    /// Destinations with an insights panel to show or hide. A switch, not a
+    /// chain of `==` in the toolbar: each Equatable type in the module adds
+    /// `==` overloads for the solver to try against every `.case` literal,
+    /// and the chain had grown to tip `body` past the type checker's limit.
+    private var showsInsightsToggle: Bool {
+        switch selectedDestination {
+        case .meetings, .archive, .recording, .interviews, .ask, .refinements: true
+        default: false
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -120,7 +131,7 @@ struct ContentView: View {
             ToolbarItem(placement: .navigation) {
                 DevBuildBanner()
             }
-            if selectedDestination == .meetings || selectedDestination == .archive || selectedDestination == .recording || selectedDestination == .interviews || selectedDestination == .ask || selectedDestination == .refinements {
+            if showsInsightsToggle {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showInspector.toggle()

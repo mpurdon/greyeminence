@@ -234,6 +234,22 @@ final class StorageManager: Sendable {
         saveSidecar(shelf, to: diagramShelfURL(for: meetingID))
     }
 
+    /// The experimental voice-dynamics report. In Derived so it outlives the
+    /// audio it was measured from.
+    func voiceDynamicsURL(for meetingID: UUID) -> URL {
+        derivedURL.appendingPathComponent("\(meetingID.uuidString)-voice-dynamics.json")
+    }
+
+    func loadVoiceDynamics(for meetingID: UUID) -> VoiceDynamicsReport? {
+        guard let report = loadSidecar(VoiceDynamicsReport.self, at: voiceDynamicsURL(for: meetingID)),
+              report.isCurrentVersion else { return nil }
+        return report
+    }
+
+    func saveVoiceDynamics(_ report: VoiceDynamicsReport, for meetingID: UUID) {
+        saveSidecar(report, to: voiceDynamicsURL(for: meetingID))
+    }
+
     /// Cached report figure-anchoring plan. A sidecar file rather than a
     /// SwiftData field: it is derived data that can always be recomputed, so
     /// storing it here buys the cache without a schema version bump.

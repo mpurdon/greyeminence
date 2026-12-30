@@ -4,6 +4,29 @@ All notable changes are listed here, newest first. Recent releases have
 full detail; older ones are summarized. The version number tracks
 `MARKETING_VERSION` in `project.yml`.
 
+## 0.59.0 — 2026-12-11
+
+**Experiment: Voice Dynamics**
+- A new experiment, off by default: turn on **Voice dynamics** in
+  Settings → Audio → Experiments. Each finished meeting then gets a Voice
+  Dynamics section with an **Analyse Voices** button. Nothing is measured
+  until you click it.
+- From the transcript it measures each speaker's talk share, pace (words
+  per minute), turns, longest turn, and how often they cut in or were cut
+  off.
+- From the recorded audio it measures pitch, pitch spread and loudness for
+  each line, on the speaker's own track (the microphone for you, system
+  audio for everyone else). Each speaker is scored against their own norm,
+  not against each other. That energy is charted over the meeting, and
+  the lines that stand furthest above or below it are listed. Click one to
+  go to it in the transcript.
+- Energy is vocal arousal, not emotion. It can't tell excitement from
+  irritation, and the call app's noise suppression flattens the far side.
+- Runs on the CPU at low priority, with no Neural Engine model. It won't
+  start while a recording is live, and it stops if one begins. Results are
+  kept beside the meeting and outlive its audio. They are deleted with the
+  meeting.
+
 ## 0.58.0 — 2026-12-09
 
 **Refinements: a Deferred box, and specs with versions**

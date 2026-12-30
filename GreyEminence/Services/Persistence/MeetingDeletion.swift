@@ -27,6 +27,9 @@ enum MeetingDeletion {
             }
         }
 
+        // Measurements of people's voices go with the meeting.
+        VoiceDynamicsStore.shared.forget(meetingID)
+
         let stillReferenced = others.contains { other in
             guard other.id != meetingID else { return false }
             let otherSource = other.audioSourceMeetingID ?? other.id

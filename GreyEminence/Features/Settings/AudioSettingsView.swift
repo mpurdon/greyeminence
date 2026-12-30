@@ -10,6 +10,7 @@ struct AudioSettingsView: View {
     @AppStorage(MeetingDetectionService.followCallMicrophoneKey) private var followCallMicrophone = true
     @AppStorage("autoReprocessMeetings") private var autoReprocessMeetings: Bool = true
     @AppStorage(ReProcessingQueue.runsDuringRecordingKey) private var reprocessDuringRecording: Bool = true
+    @AppStorage(VoiceDynamicsStore.enabledKey) private var voiceDynamicsEnabled = false
     @State private var captureSystemAudio = true
 
     @State private var isRepairing = false
@@ -213,6 +214,18 @@ struct AudioSettingsView: View {
                     .foregroundStyle(.tertiary)
             } header: {
                 Label("Speaker separation", systemImage: "person.2.wave.2")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+            }
+
+            Section {
+                Toggle("Voice dynamics", isOn: $voiceDynamicsEnabled)
+                Text("Adds a Voice Dynamics section to each finished meeting, with a button to measure it: talk share, pace, turns and interruptions, plus each speaker's vocal energy (pitch, loudness and pace against their own norm) over the meeting. Runs only when you click it, on this Mac's CPU, and never while a recording is live. Energy is not emotion: it can't tell excitement from irritation, and call apps flatten the far side's voice.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Label("Experiments", systemImage: "flask")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .textCase(nil)

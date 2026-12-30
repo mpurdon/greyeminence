@@ -15,6 +15,7 @@ struct MeetingIntelligenceView: View {
     @State private var isExportingReport = false
     @State private var exportError: String?
     @State private var showExportSheet = false
+    @AppStorage(VoiceDynamicsStore.enabledKey) private var voiceDynamicsEnabled = false
 
     var body: some View {
         ScrollView {
@@ -185,6 +186,11 @@ struct MeetingIntelligenceView: View {
                         systemImage: "brain",
                         description: Text("AI-powered insights will appear after recording")
                     )
+                }
+
+                if voiceDynamicsEnabled, meeting.status == .completed {
+                    VoiceDynamicsSection(meeting: meeting, onJumpToSegment: onPlayheadSegment)
+                        .padding(.horizontal)
                 }
             }
             .padding(.vertical)

@@ -140,6 +140,7 @@ struct GreyEminenceApp: App {
                             modelContainer: container,
                             recordingViewModel: recordingViewModel
                         )
+                        VoiceDynamicsStore.shared.configure(recordingViewModel: recordingViewModel)
                         EmbeddingBackfillService.scheduleAtLaunch(
                             mainContext: container.mainContext
                         )
